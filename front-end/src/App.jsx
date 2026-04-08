@@ -1,108 +1,122 @@
 import React from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import { AuthProvider, useAuth } from './contexts/AuthContext';
+
+// Layout
+import MainLayout from './components/layout/MainLayout';
+
+// Auth Pages
 import LoginPage from './Pages/auth/LoginPage';
 import RegisterPage from './Pages/auth/RegisterPage';
-import DashboardPage from './Pages/Organization/DashboardPage';
-import EvaluationsListPage from './Pages/Organization/EvaluationsListPage';
+
+// Organization Pages
+import OrganizationDashboardPage from './Pages/Organization/DashboardPage';
+import EvaluationsPage from './Pages/Organization/EvaluationsPage';
 import NewEvaluationPage from './Pages/Organization/NewEvaluationPage';
 import EvaluationFormPage from './Pages/Organization/EvaluationFormPage';
-import EvaluationDetailsPage from './Pages/Organization/EvaluationDetailsPage';
 import ResultsPage from './Pages/Organization/ResultsPage';
-import { ROUTES, STORAGE_KEYS, USER_ROLES } from './utils/constants';
+import RecommendationsPage from './Pages/Organization/RecommendationsPage';
+import OrganizationProfilePage from './Pages/Organization/OrganizationProfilePage';
+import OrganizationSettingsPage from './Pages/Organization/SettingsPage';
 
-// Protected Route component
-const ProtectedRoute = ({ children, allowedRoles = [] }) => {
-  const token = localStorage.getItem(STORAGE_KEYS.TOKEN);
-  const userStr = localStorage.getItem(STORAGE_KEYS.USER);
-  
-  if (!token) {
-    return <Navigate to={ROUTES.LOGIN} replace />;
-  }
+// Evaluator Pages
+import EvaluatorDashboardPage from './Pages/Evaluator/DashboardPage';
+import QueuePage from './Pages/Evaluator/QueuePage';
+import ReviewPage from './Pages/Evaluator/ReviewPage';
+import EvaluatorSettingsPage from './Pages/Evaluator/SettingsPage';
 
-  if (userStr) {
-    try {
-      const user = JSON.parse(userStr);
-      
-      if (allowedRoles.length > 0 && !allowedRoles.includes(user.role)) {
-        return <Navigate to={ROUTES.LOGIN} replace />;
-      }
-    } catch (error) {
-      console.error('Error parsing user:', error);
-      return <Navigate to={ROUTES.LOGIN} replace />;
-    }
-  }
+// Admin Pages
+import AdminDashboardPage from './Pages/Admin/DashboardPage';
+import UsersPage from './Pages/Admin/UsersPage';
+import AdminEvaluationsPage from './Pages/Admin/EvaluationsPage';
+import GovernancePage from './Pages/Admin/GovernancePage';
+import AdminSettingsPage from './Pages/Admin/SettingsPage';
 
+const ProtectedRoute = ({ children, allowedRoles }) => {
+  const { isAuthenticated, user, loading } = useAuth();
+
+  if (loading) return (
+    <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh', flexDirection: 'column', gap: '16px' }}>
+      <div style={{ fontSize: '48px' }}>⏳</div>
+      <div>Loading...</div>
+    </div>
+  );
+
+  if (!isAuthenticated) return <Navigate to="/login" replace />;
+  if (allowedRoles && !allowedRoles.includes(user?.role)) return <Navigate to="/login" replace />;
   return children;
 };
 
 function App() {
   return (
-    <BrowserRouter>
-      <Routes>
-        {/* Public Routes */}
-        <Route path={ROUTES.LOGIN} element={<LoginPage />} />
-        <Route path={ROUTES.REGISTER} element={<RegisterPage />} />
+    <AuthProvider>
+      <Router>
+        <Routes>
+          {/* Public */}
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/register" element={<RegisterPage />} />
 
-        {/* Organization Routes - Protected */}
-        <Route
-          path={ROUTES.ORG_DASHBOARD}
-          element={
-            <ProtectedRoute allowedRoles={[USER_ROLES.ORGANIZATION]}>
-              <DashboardPage />
-            </ProtectedRoute>
-          }
-        />
-        
-        <Route
-          path={ROUTES.ORG_EVALUATIONS}
-          element={
-            <ProtectedRoute allowedRoles={[USER_ROLES.ORGANIZATION]}>
-              <EvaluationsListPage />
-            </ProtectedRoute>
-          }
-        />
-        
-        <Route
-          path={ROUTES.ORG_EVALUATION_NEW}
-          element={
-            <ProtectedRoute allowedRoles={[USER_ROLES.ORGANIZATION]}>
-              <NewEvaluationPage />
-            </ProtectedRoute>
-          }
-        />
-        
-        <Route
-          path="/organization/evaluations/:id/form"
-          element={
-            <ProtectedRoute allowedRoles={[USER_ROLES.ORGANIZATION]}>
-              <EvaluationFormPage />
-            </ProtectedRoute>
-          }
-        />
-        
-        <Route
-          path="/organization/evaluations/:id"
-          element={
-            <ProtectedRoute allowedRoles={[USER_ROLES.ORGANIZATION]}>
-              <EvaluationDetailsPage />
-            </ProtectedRoute>
-          }
-        />
-        
-        <Route
-          path={ROUTES.ORG_RESULTS}
-          element={
-            <ProtectedRoute allowedRoles={[USER_ROLES.ORGANIZATION]}>
-              <ResultsPage />
-            </ProtectedRoute>
-          }
-        />
+          {/* Organization profile — standalone page, no sidebar */}
+          <Route path="/organization/profile"
+            element={
+              <ProtectedRoute allowedRoles={["ORGANIZATION"]}>
+                <OrganizationProfilePage />
+              </ProtectedRoute>
+            }
+          />
 
-        {/* Default Routes */}
-        <Route path="/" element={<Navigate to={ROUTES.LOGIN} replace />} />
-        <Route path="*" element={<Navigate to={ROUTES.LOGIN} replace />} />
-      </Routes>
-    </BrowserRouter>
+          {/* Organization routes with layout */}
+          <Route path="/organization"
+            element={
+              <ProtectedRoute allowedRoles={["ORGANIZATION"]}>
+                <MainLayout />
+              </ProtectedRoute>
+            }
+          >
+            <Route path="dashboard" element={<OrganizationDashboardPage />} />
+            <Route path="evaluations" element={<EvaluationsPage />} />
+            <Route path="evaluations/new" element={<NewEvaluationPage />} />
+            <Route path="evaluations/edit/:id" element={<EvaluationFormPage />} />
+            <Route path="evaluations/:id" element={<EvaluationFormPage />} />
+            <Route path="results" element={<ResultsPage />} />
+            <Route path="recommendations/:id" element={<RecommendationsPage />} />
+            <Route path="settings" element={<OrganizationSettingsPage />} />
+          </Route>
+
+          {/* Evaluator */}
+          <Route path="/evaluator"
+            element={
+              <ProtectedRoute allowedRoles={["EVALUATOR", "ADMIN"]}>
+                <MainLayout />
+              </ProtectedRoute>
+            }
+          >
+            <Route path="dashboard" element={<EvaluatorDashboardPage />} />
+            <Route path="queue" element={<QueuePage />} />
+            <Route path="review/:id" element={<ReviewPage />} />
+            <Route path="settings" element={<EvaluatorSettingsPage />} />
+          </Route>
+
+          {/* Admin */}
+          <Route path="/admin"
+            element={
+              <ProtectedRoute allowedRoles={["ADMIN"]}>
+                <MainLayout />
+              </ProtectedRoute>
+            }
+          >
+            <Route path="dashboard" element={<AdminDashboardPage />} />
+            <Route path="users" element={<UsersPage />} />
+            <Route path="evaluations" element={<AdminEvaluationsPage />} />
+            <Route path="governance" element={<GovernancePage />} />
+            <Route path="settings" element={<AdminSettingsPage />} />
+          </Route>
+
+          <Route path="/" element={<Navigate to="/login" replace />} />
+          <Route path="*" element={<Navigate to="/login" replace />} />
+        </Routes>
+      </Router>
+    </AuthProvider>
   );
 }
 

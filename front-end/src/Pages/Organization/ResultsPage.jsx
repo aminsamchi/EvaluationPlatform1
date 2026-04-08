@@ -1,487 +1,287 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
+import evaluationService from '../../Services/evaluationService';
+import governanceService from '../../Services/governanceService';
+import { normalizeGovernanceFramework } from '../../utils/governanceFramework';
+import { GOVERNANCE_PRINCIPLES } from '../../utils/constants';
 
 const ResultsPage = () => {
   const navigate = useNavigate();
-  const user = JSON.parse(localStorage.getItem('governance_user') || '{}');
+  const { t } = useTranslation();
   
   const [evaluations, setEvaluations] = useState([]);
-  const [selectedEvaluation, setSelectedEvaluation] = useState(null);
-  
+  const [results, setResults] = useState({});
+  const [detailedScores, setDetailedScores] = useState({});
+  const [loading, setLoading] = useState(true);
+  const [framework, setFramework] = useState(null);
+  const [expandedEvalId, setExpandedEvalId] = useState(null);
+
   useEffect(() => {
-    loadEvaluations();
+    let cancelled = false;
+    governanceService.getFramework().then(fw => {
+      if (!cancelled) setFramework(normalizeGovernanceFramework(fw));
+    }).catch(() => {
+      if (!cancelled) setFramework(GOVERNANCE_PRINCIPLES);
+    });
+    return () => { cancelled = true; };
   }, []);
-  
-  const loadEvaluations = () => {
-    const allEvaluations = [];
-    
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (key && key.startsWith('evaluation_')) {
-        const evaluation = JSON.parse(localStorage.getItem(key));
-        // Only show submitted or approved evaluations
-        if (evaluation.status === 'approved' || evaluation.status === 'submitted') {
-          allEvaluations.push(evaluation);
+
+  useEffect(() => {
+    if (framework) loadResults();
+  }, [framework]);
+
+  const loadResults = async () => {
+    try {
+      const data = await evaluationService.getMyEvaluations();
+      const approvedEvaluations = data.filter(e => e.status === 'APPROVED');
+      setEvaluations(approvedEvaluations);
+
+      const resultsData = {};
+      const scoresData = {};
+
+      for (const evaluation of approvedEvaluations) {
+        try {
+          // Fetch overall result
+          const result = await evaluationService.getEvaluationResult(evaluation.evaluationId);
+          resultsData[evaluation.evaluationId] = result;
+
+          // Fetch responses and reviews to calculate detailed principle scores
+          const responses = await evaluationService.getResponses(evaluation.evaluationId);
+          const reviews = await evaluationService.getCriterionReviews(evaluation.evaluationId);
+
+          const adjustments = {};
+          reviews.forEach(r => {
+            if (r.adjustedMaturityLevel !== null && r.adjustedMaturityLevel !== undefined) {
+              adjustments[`${r.principleId}-${r.practiceId}-${r.criterionId}`] = r.adjustedMaturityLevel;
+            }
+          });
+
+          const principleScores = {};
+          
+          framework.forEach(principle => {
+            let sum = 0;
+            let criteriaCount = 0;
+
+            principle.practices.forEach(practice => {
+              practice.criteria.forEach(criterion => {
+                criteriaCount++;
+                const key = `${principle.id}-${practice.id}-${criterion.id}`;
+                const response = responses.find(
+                  r => r.principleId == principle.id && r.practiceId == practice.id && r.criterionId == criterion.id
+                );
+                const originalLevel = response?.maturityLevel || 0;
+                const effectiveLevel = adjustments[key] !== undefined ? adjustments[key] : originalLevel;
+                sum += effectiveLevel;
+              });
+            });
+
+            if (criteriaCount > 0) {
+              const maxPoints = criteriaCount * 3;
+              const percentage = (sum / maxPoints) * 100;
+              principleScores[principle.id] = {
+                name: principle.name,
+                color: principle.color,
+                score: percentage,
+              };
+            }
+          });
+
+          scoresData[evaluation.evaluationId] = principleScores;
+
+        } catch (error) {
+          console.error('Error loading result for evaluation:', evaluation.evaluationId, error);
         }
       }
+      
+      setResults(resultsData);
+      setDetailedScores(scoresData);
+    } catch (error) {
+      console.error('❌ Error loading results:', error);
+    } finally {
+      setLoading(false);
     }
-    
-    allEvaluations.sort((a, b) => new Date(b.createdDate) - new Date(a.createdDate));
-    setEvaluations(allEvaluations);
-    
-    if (allEvaluations.length > 0) {
-      setSelectedEvaluation(allEvaluations[0]);
-    }
   };
-  
-  const calculateScore = (evaluation) => {
-    if (!evaluation || !evaluation.responses) return 0;
-    
-    const responses = Object.values(evaluation.responses);
-    if (responses.length === 0) return 0;
-    
-    const totalScore = responses.reduce((sum, response) => {
-      return sum + (response.maturityLevel || 0);
-    }, 0);
-    
-    const maxScore = responses.length * 3;
-    return Math.round((totalScore / maxScore) * 100);
+
+  const getCertificationLevel = (score) => {
+    if (score >= 90) return { name: t('results.platinum'), color: '#a78bfa' };
+    if (score >= 80) return { name: t('results.gold'), color: '#fbbf24' };
+    if (score >= 65) return { name: t('results.silver'), color: '#9ca3af' };
+    if (score >= 50) return { name: t('results.bronze'), color: '#cd7f32' };
+    return { name: t('results.notCertified'), color: '#6b7280' };
   };
-  
-  const getGovernanceLabel = (score) => {
-    if (score >= 90) return { label: 'Platinum', color: '#8b5cf6', emoji: '💎', bgColor: '#f3e8ff' };
-    if (score >= 80) return { label: 'Gold', color: '#f59e0b', emoji: '🥇', bgColor: '#fef3c7' };
-    if (score >= 65) return { label: 'Silver', color: '#6b7280', emoji: '🥈', bgColor: '#f3f4f6' };
-    if (score >= 50) return { label: 'Bronze', color: '#c2410c', emoji: '🥉', bgColor: '#fed7aa' };
-    return { label: 'Not Certified', color: '#ef4444', emoji: '📋', bgColor: '#fee2e2' };
-  };
-  
-  const handleLogout = () => {
-    localStorage.removeItem('governance_token');
-    localStorage.removeItem('governance_user');
-    navigate('/login');
-  };
-  
+
   const styles = {
-    container: {
-      minHeight: '100vh',
-      background: '#f9fafb',
+    container: { padding: '32px', maxWidth: '1200px', margin: '0 auto' },
+    header: { marginBottom: '32px' },
+    title: { fontSize: '32px', fontWeight: '800', color: '#0f172a', marginBottom: '8px', letterSpacing: '-0.02em' },
+    subtitle: { fontSize: '16px', color: '#64748b' },
+    card: {
+      background: 'white', borderRadius: '20px', padding: '32px',
+      boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.05), 0 8px 10px -6px rgba(0, 0, 0, 0.01)',
+      marginBottom: '24px', transition: 'all 0.3s'
     },
-    header: {
-      background: 'white',
-      borderBottom: '1px solid #e5e7eb',
-      padding: '16px 0',
-      position: 'sticky',
-      top: 0,
-      zIndex: 40,
-      boxShadow: '0 1px 3px rgba(0,0,0,0.1)',
-    },
-    headerContent: {
-      maxWidth: '1280px',
-      margin: '0 auto',
-      padding: '0 24px',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-    },
-    logo: {
-      display: 'flex',
-      alignItems: 'center',
-      gap: '8px',
-      cursor: 'pointer',
-    },
-    logoIcon: {
-      width: '40px',
-      height: '40px',
-      background: '#2563eb',
-      borderRadius: '8px',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      fontSize: '20px',
-    },
-    logoText: {
-      fontSize: '20px',
-      fontWeight: 'bold',
-      color: '#111827',
-    },
-    userSection: {
-      display: 'flex',
-      alignItems: 'center',
-      gap: '16px',
-    },
-    userInfo: {
-      display: 'flex',
-      alignItems: 'center',
-      gap: '8px',
-      padding: '8px 12px',
-      background: '#f3f4f6',
-      borderRadius: '8px',
-    },
-    logoutBtn: {
-      padding: '8px 16px',
-      background: '#ef4444',
-      color: 'white',
-      border: 'none',
-      borderRadius: '8px',
-      cursor: 'pointer',
-      fontSize: '14px',
-      fontWeight: '500',
-    },
-    layout: {
-      display: 'flex',
-      maxWidth: '1280px',
-      margin: '0 auto',
-    },
-    sidebar: {
-      width: '250px',
-      background: 'white',
-      borderRight: '1px solid #e5e7eb',
-      padding: '24px 0',
-      height: 'calc(100vh - 64px)',
-      position: 'sticky',
-      top: '64px',
-    },
-    menuItem: {
-      display: 'flex',
-      alignItems: 'center',
-      gap: '12px',
-      padding: '12px 24px',
-      color: '#374151',
-      cursor: 'pointer',
-      fontSize: '14px',
-      fontWeight: '500',
-    },
-    menuItemActive: {
-      background: '#eff6ff',
-      color: '#2563eb',
-      borderLeft: '3px solid #2563eb',
-    },
-    main: {
-      flex: 1,
-      padding: '32px 24px',
-    },
-    pageTitle: {
-      fontSize: '32px',
-      fontWeight: 'bold',
-      color: '#111827',
-      marginBottom: '8px',
-    },
-    pageSubtitle: {
-      color: '#6b7280',
-      marginBottom: '32px',
-    },
-    selector: {
-      marginBottom: '32px',
-    },
-    select: {
-      padding: '12px 16px',
-      border: '1px solid #d1d5db',
-      borderRadius: '8px',
-      fontSize: '16px',
-      minWidth: '300px',
-      cursor: 'pointer',
-      background: 'white',
-    },
-    scoreCard: {
-      background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
-      borderRadius: '16px',
-      padding: '60px 40px',
-      color: 'white',
-      marginBottom: '32px',
-      textAlign: 'center',
-      boxShadow: '0 10px 25px rgba(0,0,0,0.1)',
-    },
-    scoreValue: {
-      fontSize: '80px',
-      fontWeight: 'bold',
-      marginBottom: '16px',
-      textShadow: '0 2px 10px rgba(0,0,0,0.2)',
-    },
-    scoreLabel: {
-      fontSize: '24px',
-      marginBottom: '24px',
-      opacity: 0.9,
-    },
-    labelBadge: {
-      display: 'inline-flex',
-      alignItems: 'center',
-      gap: '12px',
-      padding: '12px 32px',
-      background: 'rgba(255,255,255,0.2)',
-      borderRadius: '24px',
-      fontSize: '20px',
-      fontWeight: '600',
-      backdropFilter: 'blur(10px)',
-    },
-    emptyState: {
-      textAlign: 'center',
-      padding: '80px 20px',
-      background: 'white',
-      borderRadius: '12px',
-      boxShadow: '0 1px 3px rgba(0,0,0,0.1)',
-    },
-    emptyIcon: {
-      fontSize: '64px',
-      marginBottom: '16px',
-    },
-    emptyTitle: {
-      fontSize: '20px',
-      fontWeight: '600',
-      color: '#111827',
-      marginBottom: '8px',
-    },
-    emptyText: {
-      color: '#6b7280',
-      marginBottom: '24px',
-    },
-    button: {
-      padding: '12px 24px',
-      background: '#2563eb',
-      color: 'white',
-      border: 'none',
-      borderRadius: '8px',
-      cursor: 'pointer',
-      fontSize: '14px',
-      fontWeight: '600',
-      transition: 'background 0.2s',
-    },
-    metricsGrid: {
-      display: 'grid',
-      gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
-      gap: '20px',
-      marginBottom: '32px',
-    },
-    metricCard: {
-      background: 'white',
-      borderRadius: '12px',
-      padding: '20px',
-      boxShadow: '0 1px 3px rgba(0,0,0,0.1)',
-      textAlign: 'center',
-    },
-    metricValue: {
-      fontSize: '36px',
-      fontWeight: 'bold',
-      color: '#2563eb',
-      marginBottom: '8px',
-    },
-    metricLabel: {
-      fontSize: '14px',
-      color: '#6b7280',
-    },
+    topSection: { display: 'flex', flexWrap: 'wrap', gap: '32px', alignItems: 'center' },
+    scoreCircle: (certColor) => ({
+      width: '140px', height: '140px', borderRadius: '50%',
+      background: `linear-gradient(135deg, ${certColor}15 0%, ${certColor}25 100%)`,
+      border: `4px solid ${certColor}`, color: certColor,
+      display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+      boxShadow: `0 0 20px ${certColor}20`
+    }),
+    evalDetails: { flex: 1, minWidth: '280px' },
+    badgeDateBox: { background: '#f8fafc', padding: '16px', borderRadius: '12px', marginTop: '16px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' },
+    infoText: { fontSize: '13px', color: '#64748b', fontWeight: '600', textTransform: 'uppercase', marginBottom: '4px' },
+    infoValue: { fontSize: '15px', color: '#0f172a', fontWeight: '700' },
+    toggleBtn: { width: '100%', padding: '16px', background: '#f1f5f9', border: 'none', borderRadius: '12px', marginTop: '24px', color: '#334155', fontSize: '14px', fontWeight: '700', cursor: 'pointer', transition: 'background 0.2s' },
+    actionBtn: { padding: '12px 24px', background: 'linear-gradient(135deg, #2563eb 0%, #4f46e5 100%)', color: 'white', border: 'none', borderRadius: '10px', fontSize: '14px', fontWeight: '700', cursor: 'pointer', marginTop: '16px', transition: 'opacity 0.2s', width: '100%' },
+    
+    // Details Section
+    detailsSection: { marginTop: '24px', borderTop: '1px solid #e2e8f0', paddingTop: '24px' },
+    principleRow: { marginBottom: '16px' },
+    principleHeader: { display: 'flex', justifyContent: 'space-between', marginBottom: '6px', fontSize: '14px', fontWeight: '600', color: '#334155' },
+    progressBarTrack: { height: '8px', background: '#e2e8f0', borderRadius: '4px', overflow: 'hidden' },
+    
+    emptyState: { textAlign: 'center', padding: '80px', background: 'white', borderRadius: '20px', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.05)' },
   };
-  
-  if (evaluations.length === 0) {
+
+  if (loading) {
     return (
       <div style={styles.container}>
-        <header style={styles.header}>
-          <div style={styles.headerContent}>
-            <div style={styles.logo} onClick={() => navigate('/organization/dashboard')}>
-              <div style={styles.logoIcon}>🛡️</div>
-              <span style={styles.logoText}>Governance Platform</span>
-            </div>
-            
-            <div style={styles.userSection}>
-              <div style={styles.userInfo}>
-                <span>👤</span>
-                <span style={{ fontSize: '14px', fontWeight: '500' }}>
-                  {user.fullName || 'User'}
-                </span>
-              </div>
-              <button 
-                onClick={handleLogout}
-                style={styles.logoutBtn}
-                onMouseEnter={(e) => e.target.style.background = '#dc2626'}
-                onMouseLeave={(e) => e.target.style.background = '#ef4444'}
-              >
-                Logout
-              </button>
-            </div>
-          </div>
-        </header>
-        
-        <div style={styles.layout}>
-          <aside style={styles.sidebar}>
-            <div 
-              style={styles.menuItem}
-              onClick={() => navigate('/organization/dashboard')}
-              onMouseEnter={(e) => e.currentTarget.style.background = '#f9fafb'}
-              onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-            >
-              <span>📊</span>
-              <span>Dashboard</span>
-            </div>
-            <div 
-              style={styles.menuItem}
-              onClick={() => navigate('/organization/evaluations')}
-              onMouseEnter={(e) => e.currentTarget.style.background = '#f9fafb'}
-              onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-            >
-              <span>📝</span>
-              <span>Evaluations</span>
-            </div>
-            <div style={{...styles.menuItem, ...styles.menuItemActive}}>
-              <span>📈</span>
-              <span>Results</span>
-            </div>
-            <div 
-              style={styles.menuItem}
-              onMouseEnter={(e) => e.currentTarget.style.background = '#f9fafb'}
-              onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-            >
-              <span>⚙️</span>
-              <span>Settings</span>
-            </div>
-          </aside>
-          
-          <main style={styles.main}>
-            <div style={styles.emptyState}>
-              <div style={styles.emptyIcon}>📊</div>
-              <h3 style={styles.emptyTitle}>No Results Available</h3>
-              <p style={styles.emptyText}>
-                Complete and submit an evaluation to see your results
-              </p>
-              <button 
-                style={styles.button}
-                onClick={() => navigate('/organization/evaluations/new')}
-                onMouseEnter={(e) => e.target.style.background = '#1d4ed8'}
-                onMouseLeave={(e) => e.target.style.background = '#2563eb'}
-              >
-                Start New Evaluation
-              </button>
-            </div>
-          </main>
+        <div style={{ textAlign: 'center', padding: '80px', color: '#64748b' }}>
+          <div style={{ fontSize: '48px', marginBottom: '16px' }}>⏳</div>
+          <div>Loading detailed results...</div>
         </div>
       </div>
     );
   }
-  
-  const score = calculateScore(selectedEvaluation);
-  const governanceLabel = getGovernanceLabel(score);
-  const totalResponses = Object.keys(selectedEvaluation?.responses || {}).length;
-  const completedResponses = Object.values(selectedEvaluation?.responses || {}).filter(r => r.maturityLevel !== null).length;
-  
+
+  if (evaluations.length === 0) {
+    return (
+      <div style={styles.container}>
+        <div style={styles.header}>
+          <h1 style={styles.title}>{t('results.results')}</h1>
+          <p style={styles.subtitle}>{t('results.evaluationResults')}</p>
+        </div>
+        <div style={styles.emptyState}>
+          <div style={{ fontSize: '64px', marginBottom: '16px' }}>🏆</div>
+          <h3 style={{ fontSize: '20px', fontWeight: '800', color: '#0f172a', marginBottom: '12px' }}>
+            {t('results.noResults')}
+          </h3>
+          <p style={{ color: '#64748b', marginBottom: '32px' }}>
+            Complete and submit an evaluation to see your detailed results here.
+          </p>
+          <button style={{ ...styles.actionBtn, width: 'auto' }} onClick={() => navigate('/organization/evaluations/new')}>
+            {t('evaluation.createEvaluation')}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div style={styles.container}>
-      <header style={styles.header}>
-        <div style={styles.headerContent}>
-          <div style={styles.logo} onClick={() => navigate('/organization/dashboard')}>
-            <div style={styles.logoIcon}>🛡️</div>
-            <span style={styles.logoText}>Governance Platform</span>
-          </div>
-          
-          <div style={styles.userSection}>
-            <div style={styles.userInfo}>
-              <span>👤</span>
-              <span style={{ fontSize: '14px', fontWeight: '500' }}>
-                {user.fullName || 'User'}
-              </span>
-            </div>
-            <button 
-              onClick={handleLogout}
-              style={styles.logoutBtn}
-              onMouseEnter={(e) => e.target.style.background = '#dc2626'}
-              onMouseLeave={(e) => e.target.style.background = '#ef4444'}
-            >
-              Logout
-            </button>
-          </div>
-        </div>
-      </header>
-      
-      <div style={styles.layout}>
-        <aside style={styles.sidebar}>
-          <div 
-            style={styles.menuItem}
-            onClick={() => navigate('/organization/dashboard')}
-            onMouseEnter={(e) => e.currentTarget.style.background = '#f9fafb'}
-            onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-          >
-            <span>📊</span>
-            <span>Dashboard</span>
-          </div>
-          <div 
-            style={styles.menuItem}
-            onClick={() => navigate('/organization/evaluations')}
-            onMouseEnter={(e) => e.currentTarget.style.background = '#f9fafb'}
-            onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-          >
-            <span>📝</span>
-            <span>Evaluations</span>
-          </div>
-          <div style={{...styles.menuItem, ...styles.menuItemActive}}>
-            <span>📈</span>
-            <span>Results</span>
-          </div>
-          <div 
-            style={styles.menuItem}
-            onMouseEnter={(e) => e.currentTarget.style.background = '#f9fafb'}
-            onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-          >
-            <span>⚙️</span>
-            <span>Settings</span>
-          </div>
-        </aside>
-        
-        <main style={styles.main}>
-          <h1 style={styles.pageTitle}>Evaluation Results</h1>
-          <p style={styles.pageSubtitle}>View your governance evaluation scores and insights</p>
-          
-          {/* Evaluation Selector */}
-          <div style={styles.selector}>
-            <label style={{ display: 'block', marginBottom: '8px', fontSize: '14px', fontWeight: '500', color: '#374151' }}>
-              Select Evaluation:
-            </label>
-            <select 
-              style={styles.select}
-              value={selectedEvaluation?.id || ''}
-              onChange={(e) => {
-                const evaluation = evaluations.find(ev => ev.id === parseInt(e.target.value));
-                setSelectedEvaluation(evaluation);
-              }}
-            >
-              {evaluations.map(evaluation => (
-                <option key={evaluation.id} value={evaluation.id}>
-                  {evaluation.name} - {new Date(evaluation.createdDate).toLocaleDateString()}
-                </option>
-              ))}
-            </select>
-          </div>
-          
-          {/* Score Card */}
-          <div style={styles.scoreCard}>
-            <div style={styles.scoreValue}>{score}%</div>
-            <div style={styles.scoreLabel}>Governance Score</div>
-            <div style={styles.labelBadge}>
-              <span style={{ fontSize: '24px' }}>{governanceLabel.emoji}</span>
-              <span>{governanceLabel.label}</span>
-            </div>
-          </div>
-          
-          {/* Metrics */}
-          <div style={styles.metricsGrid}>
-            <div style={styles.metricCard}>
-              <div style={styles.metricValue}>{totalResponses}</div>
-              <div style={styles.metricLabel}>Total Criteria</div>
-            </div>
-            <div style={styles.metricCard}>
-              <div style={styles.metricValue}>{completedResponses}</div>
-              <div style={styles.metricLabel}>Completed</div>
-            </div>
-            <div style={styles.metricCard}>
-              <div style={styles.metricValue}>
-                {selectedEvaluation?.period || 'N/A'}
+      <div style={styles.header}>
+        <h1 style={styles.title}>{t('results.results')}</h1>
+        <p style={styles.subtitle}>View your finalized scores, certificates, and detailed principle breakdowns.</p>
+      </div>
+
+      <div>
+        {evaluations.map(evaluation => {
+          const result = results[evaluation.evaluationId];
+          const cert = getCertificationLevel(evaluation.totalScore || 0);
+          const pScores = detailedScores[evaluation.evaluationId] || {};
+          const isExpanded = expandedEvalId === evaluation.evaluationId;
+
+          return (
+            <div key={evaluation.evaluationId} style={styles.card}>
+              <div style={styles.topSection}>
+                {/* Visual Score */}
+                <div style={styles.scoreCircle(cert.color)}>
+                  <div style={{ fontSize: '42px', fontWeight: '800', lineHeight: '1' }}>{Math.round(evaluation.totalScore || 0)}%</div>
+                  <div style={{ fontSize: '11px', fontWeight: '700', textTransform: 'uppercase', marginTop: '6px', opacity: 0.8 }}>Final Score</div>
+                </div>
+
+                {/* Details */}
+                <div style={styles.evalDetails}>
+                  <div style={{ fontSize: '24px', fontWeight: '800', color: '#0f172a', marginBottom: '4px' }}>{evaluation.name}</div>
+                  <div style={{ fontSize: '15px', color: '#64748b', fontWeight: '500' }}>{evaluation.period}</div>
+                  
+                  <div style={styles.badgeDateBox}>
+                    <div>
+                      <div style={styles.infoText}>Certification Level</div>
+                      <div style={{ ...styles.infoValue, color: cert.color, display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        🏆 {cert.name}
+                      </div>
+                    </div>
+                    {result ? (
+                      <div>
+                        <div style={styles.infoText}>Valid Until</div>
+                        <div style={styles.infoValue}>📅 {new Date(result.expiryDate).toLocaleDateString()}</div>
+                      </div>
+                    ) : (
+                      <div>
+                        <div style={styles.infoText}>Status</div>
+                        <div style={styles.infoValue}>Approved, Result pending...</div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Recommendations Button */}
+                <div style={{ minWidth: '200px' }}>
+                  <button 
+                    style={styles.actionBtn}
+                    onClick={() => navigate(`/organization/recommendations/${evaluation.evaluationId}`)}
+                    onMouseEnter={e => e.target.style.opacity = 0.9}
+                    onMouseLeave={e => e.target.style.opacity = 1}
+                  >
+                    View Recommendations →
+                  </button>
+                </div>
               </div>
-              <div style={styles.metricLabel}>Period</div>
+
+              {/* Expand Toggle */}
+              <button 
+                style={styles.toggleBtn}
+                onClick={() => setExpandedEvalId(isExpanded ? null : evaluation.evaluationId)}
+                onMouseEnter={e => e.target.style.background = '#e2e8f0'}
+                onMouseLeave={e => e.target.style.background = '#f1f5f9'}
+              >
+                {isExpanded ? 'Hide Detailed Breakdown ▲' : 'Show Principle Score Breakdown ▼'}
+              </button>
+
+              {/* Detailed Breakdown Section */}
+              {isExpanded && (
+                <div style={styles.detailsSection}>
+                  <div style={{ fontSize: '20px', fontWeight: '800', color: '#0f172a', marginBottom: '24px' }}>Performance by Principle</div>
+                  
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '24px' }}>
+                    {Object.values(pScores).map((ps, idx) => (
+                      <div key={idx} style={styles.principleRow}>
+                        <div style={styles.principleHeader}>
+                          <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <div style={{ width: '12px', height: '12px', borderRadius: '50%', background: ps.color || '#3b82f6' }} />
+                            {ps.name}
+                          </span>
+                          <span style={{ fontWeight: '800' }}>{Math.round(ps.score)}%</span>
+                        </div>
+                        <div style={styles.progressBarTrack}>
+                          <div style={{ 
+                            height: '100%', 
+                            width: `${ps.score}%`, 
+                            background: ps.color || '#3b82f6',
+                            transition: 'width 1s cubic-bezier(0.4, 0, 0.2, 1)' 
+                          }} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
-            <div style={styles.metricCard}>
-              <div style={{...styles.metricValue, color: governanceLabel.color}}>
-                {governanceLabel.label}
-              </div>
-              <div style={styles.metricLabel}>Label</div>
-            </div>
-          </div>
-        </main>
+          );
+        })}
       </div>
     </div>
   );

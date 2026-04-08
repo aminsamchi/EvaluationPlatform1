@@ -1,0 +1,236 @@
+--- Administrator.java ---
+@DiscriminatorValue("Administrator")  // ✅ ADD THIS
+public class Administrator extends User {
+// Currently empty, but class is needed for inheritance
+
+--- CertificationLabel.java ---
+public enum CertificationLabel {
+
+--- CertificationLevel.java ---
+public enum CertificationLevel {
+
+--- Criteria.java ---
+public class Criteria {
+private Long criteriaId;
+private String description;
+private Integer maturityLevel;  // NEW FIELD (0-3 scale)
+@ManyToOne(fetch = FetchType.LAZY)
+@JoinColumn(name = "practice_id", nullable = false)
+private GoodPractice goodPractice;
+@OneToMany(mappedBy = "criteria", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
+private List<Proof> proofs;
+
+--- Criterion.java ---
+public class Criterion {
+private Long criterionId;
+@ManyToOne(fetch = FetchType.LAZY)
+@JoinColumn(name = "practice_id", nullable = false)
+private Practice practice;
+private String description;
+private Integer orderIndex;
+private Boolean isActive = true;
+private String level0Description;
+private String level1Description;
+private String level2Description;
+private String level3Description;
+private String evidenceText;
+private String referenceText;
+private LocalDateTime createdAt = LocalDateTime.now();
+
+--- Evaluation.java ---
+public class Evaluation {
+private Long evaluationId;
+@ManyToOne
+@JoinColumn(name = "organization_id", nullable = false)
+private User organization;
+private String name;
+private String period;
+private String description;
+private EvaluationStatus status;
+private Double totalScore;
+private LocalDateTime createdAt;
+private LocalDateTime submittedAt;
+private LocalDateTime approvedAt;
+@OneToMany(mappedBy = "evaluation", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
+private List<EvaluationResponse> responses;
+
+--- EvaluationCriteria.java ---
+public class EvaluationCriteria {
+private Long id;
+@ManyToOne(fetch = FetchType.LAZY)
+@JoinColumn(name = "evaluation_id", nullable = false)
+private Evaluation evaluation;
+@ManyToOne(fetch = FetchType.LAZY)
+@JoinColumn(name = "criteria_id", nullable = false)
+private Criteria criteria;
+private Double score;
+private String evidence;
+private String comment;
+private String fileUrl;
+private Integer maturityLevel;
+
+--- EvaluationResponse.java ---
+public class EvaluationResponse {
+private Long responseId;
+@ManyToOne
+@JoinColumn(name = "evaluation_id", nullable = false)
+private Evaluation evaluation;
+private Long principleId;
+private Long practiceId;
+private Long criterionId;
+private Integer maturityLevel;
+private String evidence;
+private String comments;
+private String evidenceFile;
+private LocalDateTime createdAt;
+private LocalDateTime updatedAt;
+
+--- EvaluationResult.java ---
+public class EvaluationResult {
+private Long resultId;
+@OneToOne
+@JoinColumn(name = "evaluation_id", nullable = false)
+private Evaluation evaluation;
+private Double totalScore;
+private CertificationLevel certificationLevel;
+private LocalDateTime issuedDate;
+private LocalDateTime expiryDate;
+private LocalDateTime createdAt;
+
+--- EvaluationReview.java ---
+public class EvaluationReview {
+private Long reviewId;
+@ManyToOne(fetch = FetchType.LAZY)
+@JoinColumn(name = "evaluation_id", nullable = false)
+private Evaluation evaluation;
+@ManyToOne(fetch = FetchType.LAZY)
+@JoinColumn(name = "evaluator_id", nullable = false)
+private Evaluator evaluator;
+private String evaluatorComments;
+private ApprovalStatus approvalStatus;
+private LocalDateTime reviewDate;
+private LocalDateTime updatedAt;
+public enum ApprovalStatus {
+
+--- EvaluationStatus.java ---
+public enum EvaluationStatus {
+
+--- Evaluator.java ---
+@DiscriminatorValue("Evaluator")  // ✅ ADD THIS
+public class Evaluator extends User {
+private String department;
+private String roleLevel;
+private String certificationLevel;
+private String domainOfExpertise;
+
+--- EvaluatorCriterionReview.java ---
+public class EvaluatorCriterionReview {
+private Long reviewId;
+@ManyToOne
+@JoinColumn(name = "evaluation_id", nullable = false)
+private Evaluation evaluation;
+private Long principleId;
+private Long practiceId;
+private Long criterionId;
+private Integer adjustedMaturityLevel;
+private String adjustmentReason;
+private Boolean proofRequested = false;
+private String proofRequestComment;
+@ManyToOne
+@JoinColumn(name = "evaluator_id")
+private User evaluator;
+private LocalDateTime createdAt;
+
+--- GoodPractice.java ---
+public class GoodPractice {
+private Long practiceId;
+private String description;
+private String reference;  // NEW FIELD
+@ManyToOne(fetch = FetchType.LAZY)
+@JoinColumn(name = "principle_id", nullable = false)
+private Principle principle;
+@OneToMany(mappedBy = "goodPractice", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
+private List<Criteria> criteria;
+
+--- Organization.java ---
+@DiscriminatorValue("Organization")
+public class Organization extends User {
+private LocalDate dateOfFoundation;
+private String sector;
+private String address;
+private String phone;
+private String description;
+private String size;
+private String website;
+
+--- Practice.java ---
+public class Practice {
+private Long practiceId;
+@ManyToOne(fetch = FetchType.LAZY)
+@JoinColumn(name = "principle_id", nullable = false)
+private Principle principle;
+private String name;
+private String description;
+private Integer orderIndex;
+private Boolean isActive = true;
+private LocalDateTime createdAt = LocalDateTime.now();
+@OneToMany(mappedBy = "practice", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
+private List<Criterion> criteria;
+
+--- Principle.java ---
+public class Principle {
+private Long principleId;
+private String name;
+private String description;
+private Integer orderIndex;
+private Boolean isActive = true;
+private LocalDateTime createdAt = LocalDateTime.now();
+@OneToMany(mappedBy = "principle", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
+private List<Practice> practices;
+
+--- Proof.java ---
+public class Proof {
+private Long proofId;
+private String fileName;
+private String fileType;
+private String filePath;
+private LocalDateTime uploadDate;
+@ManyToOne(fetch = FetchType.LAZY)
+@JoinColumn(name = "criteria_id", nullable = false)
+private Criteria criteria;
+
+--- Recommendation.java ---
+public class Recommendation {
+private Long recommendationId;
+@ManyToOne
+@JoinColumn(name = "evaluation_id", nullable = false)
+private Evaluation evaluation;
+private Long principleId;
+private Long practiceId;
+private Long criterionId;
+private Integer currentMaturityLevel;
+private Integer targetMaturityLevel;
+private RecommendationPriority priority;
+private String recommendation;
+private String actionPlan;
+private LocalDateTime createdAt;
+
+--- RecommendationPriority.java ---
+public enum RecommendationPriority {
+
+--- User.java ---
+@Inheritance(strategy = InheritanceType.SINGLE_TABLE)
+public abstract class User {
+private Long userId;
+private String name;
+private String email;
+private String password;
+private UserRole role;
+private Boolean isActive = true;
+private LocalDateTime createdAt;
+private LocalDateTime updatedAt;
+public enum Role {
+
+--- UserRole.java ---
+public enum UserRole {
+

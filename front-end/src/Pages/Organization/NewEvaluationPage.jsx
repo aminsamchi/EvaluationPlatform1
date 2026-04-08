@@ -1,428 +1,241 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import evaluationService from '../../Services/evaluationService';
 
-const NewEvaluationPage = () => {
-  const navigate = useNavigate();
-  const user = JSON.parse(localStorage.getItem('governance_user') || '{}');
-  
-  const [formData, setFormData] = useState({
-    name: '',
-    description: '',
-    period: '',
-  });
-  
-  const [errors, setErrors] = useState({});
-  
-  const handleChange = (e) => {
-    setFormData({ ...formData, [e.target.name]: e.target.value });
-    setErrors({ ...errors, [e.target.name]: '' });
+/* ─────────────────── Modal ─────────────────── */
+const BlockedModal = ({ evaluation, onGoToEval, onClose }) => {
+  const statusMeta = {
+    CREATED:     { icon: '📝', label: 'Created (Draft)',    color: '#6b7280', bg: '#f3f4f6', desc: 'The evaluation has been created but you haven\'t started filling it in yet. Open it to begin.' },
+    IN_PROGRESS: { icon: '⏳', label: 'In Progress',        color: '#1e40af', bg: '#dbeafe', desc: 'You\'ve already started this evaluation. You can save drafts and continue any time.' },
+    SUBMITTED:   { icon: '📤', label: 'Submitted',          color: '#4338ca', bg: '#e0e7ff', desc: 'The evaluation has been submitted and is waiting for the evaluator\'s review.' },
+    PROOF_REQUESTED: { icon: '🔍', label: 'Proof Requested', color: '#92400e', bg: '#fef3c7', desc: 'The evaluator has asked for additional evidence on some criteria.' },
+    APPROVED:    { icon: '✅', label: 'Approved',           color: '#065f46', bg: '#d1fae5', desc: 'This evaluation has been approved. You\'ll be able to create a new one next year.' },
+    REJECTED:    { icon: '❌', label: 'Rejected',           color: '#991b1b', bg: '#fee2e2', desc: 'This evaluation was rejected. Please review the feedback and resubmit.' },
   };
-  
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    
-    const newErrors = {};
-    if (!formData.name.trim()) newErrors.name = 'Evaluation name is required';
-    if (!formData.period.trim()) newErrors.period = 'Period is required';
-    
-    if (Object.keys(newErrors).length > 0) {
-      setErrors(newErrors);
-      return;
-    }
-    
-    // Create new evaluation
-    const evaluationId = Date.now();
-    const newEvaluation = {
-      id: evaluationId,
-      name: formData.name,
-      description: formData.description,
-      period: formData.period,
-      status: 'draft',
-      createdDate: new Date().toISOString(),
-      responses: {},
-    };
-    
-    // Save to localStorage
-    localStorage.setItem(`evaluation_${evaluationId}`, JSON.stringify(newEvaluation));
-    
-    console.log('✅ New evaluation created:', newEvaluation);
-    
-    // Navigate to evaluations list
-    alert(`Evaluation "${formData.name}" created successfully!`);
-    navigate('/organization/evaluations');
-  };
-  
-  const handleLogout = () => {
-    localStorage.removeItem('governance_token');
-    localStorage.removeItem('governance_user');
-    navigate('/login');
-  };
-  
-  const styles = {
-    container: {
-      minHeight: '100vh',
-      background: '#f9fafb',
-    },
-    header: {
-      background: 'white',
-      borderBottom: '1px solid #e5e7eb',
-      padding: '16px 0',
-      position: 'sticky',
-      top: 0,
-      zIndex: 40,
-      boxShadow: '0 1px 3px rgba(0,0,0,0.1)',
-    },
-    headerContent: {
-      maxWidth: '1280px',
-      margin: '0 auto',
-      padding: '0 24px',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-    },
-    logo: {
-      display: 'flex',
-      alignItems: 'center',
-      gap: '8px',
-      cursor: 'pointer',
-    },
-    logoIcon: {
-      width: '40px',
-      height: '40px',
-      background: '#2563eb',
-      borderRadius: '8px',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      fontSize: '20px',
-    },
-    logoText: {
-      fontSize: '20px',
-      fontWeight: 'bold',
-      color: '#111827',
-    },
-    userSection: {
-      display: 'flex',
-      alignItems: 'center',
-      gap: '16px',
-    },
-    userInfo: {
-      display: 'flex',
-      alignItems: 'center',
-      gap: '8px',
-      padding: '8px 12px',
-      background: '#f3f4f6',
-      borderRadius: '8px',
-    },
-    logoutBtn: {
-      padding: '8px 16px',
-      background: '#ef4444',
-      color: 'white',
-      border: 'none',
-      borderRadius: '8px',
-      cursor: 'pointer',
-      fontSize: '14px',
-      fontWeight: '500',
-    },
-    layout: {
-      display: 'flex',
-      maxWidth: '1280px',
-      margin: '0 auto',
-    },
-    sidebar: {
-      width: '250px',
-      background: 'white',
-      borderRight: '1px solid #e5e7eb',
-      padding: '24px 0',
-      height: 'calc(100vh - 64px)',
-      position: 'sticky',
-      top: '64px',
-    },
-    menuItem: {
-      display: 'flex',
-      alignItems: 'center',
-      gap: '12px',
-      padding: '12px 24px',
-      color: '#374151',
-      cursor: 'pointer',
-      fontSize: '14px',
-      fontWeight: '500',
-    },
-    menuItemActive: {
-      background: '#eff6ff',
-      color: '#2563eb',
-      borderLeft: '3px solid #2563eb',
-    },
-    main: {
-      flex: 1,
-      padding: '32px 24px',
-    },
-    card: {
-      background: 'white',
-      borderRadius: '12px',
-      boxShadow: '0 1px 3px rgba(0,0,0,0.1)',
-      padding: '40px',
-      maxWidth: '800px',
-      margin: '0 auto',
-    },
-    title: {
-      fontSize: '32px',
-      fontWeight: 'bold',
-      color: '#111827',
-      marginBottom: '8px',
-    },
-    subtitle: {
-      color: '#6b7280',
-      marginBottom: '32px',
-      lineHeight: '1.6',
-    },
-    infoBox: {
-      background: '#eff6ff',
-      border: '1px solid #bfdbfe',
-      borderRadius: '8px',
-      padding: '16px',
-      marginBottom: '32px',
-    },
-    infoTitle: {
-      fontSize: '14px',
-      fontWeight: '600',
-      color: '#1e40af',
-      marginBottom: '8px',
-      display: 'flex',
-      alignItems: 'center',
-      gap: '8px',
-    },
-    infoText: {
-      fontSize: '14px',
-      color: '#1e40af',
-      lineHeight: '1.6',
-    },
-    form: {
-      display: 'flex',
-      flexDirection: 'column',
-      gap: '24px',
-    },
-    inputGroup: {
-      display: 'flex',
-      flexDirection: 'column',
-    },
-    label: {
-      marginBottom: '8px',
-      fontSize: '14px',
-      fontWeight: '500',
-      color: '#374151',
-    },
-    input: {
-      padding: '12px 16px',
-      border: '1px solid #d1d5db',
-      borderRadius: '8px',
-      fontSize: '16px',
-      outline: 'none',
-      transition: 'border 0.2s',
-    },
-    textarea: {
-      padding: '12px 16px',
-      border: '1px solid #d1d5db',
-      borderRadius: '8px',
-      fontSize: '16px',
-      outline: 'none',
-      minHeight: '100px',
-      resize: 'vertical',
-      fontFamily: 'inherit',
-    },
-    error: {
-      color: '#ef4444',
-      fontSize: '14px',
-      marginTop: '6px',
-    },
-    buttonGroup: {
-      display: 'flex',
-      gap: '12px',
-      justifyContent: 'flex-end',
-      marginTop: '24px',
-    },
-    cancelBtn: {
-      padding: '12px 24px',
-      background: '#f3f4f6',
-      color: '#374151',
-      border: 'none',
-      borderRadius: '8px',
-      cursor: 'pointer',
-      fontSize: '14px',
-      fontWeight: '500',
-      transition: 'background 0.2s',
-    },
-    submitBtn: {
-      padding: '12px 24px',
-      background: '#2563eb',
-      color: 'white',
-      border: 'none',
-      borderRadius: '8px',
-      cursor: 'pointer',
-      fontSize: '14px',
-      fontWeight: '600',
-      transition: 'background 0.2s',
-    },
-  };
-  
+  const meta = statusMeta[evaluation?.status] || statusMeta['CREATED'];
+
   return (
-    <div style={styles.container}>
-      {/* Header */}
-      <header style={styles.header}>
-        <div style={styles.headerContent}>
-          <div style={styles.logo} onClick={() => navigate('/organization/dashboard')}>
-            <div style={styles.logoIcon}>🛡️</div>
-            <span style={styles.logoText}>Governance Platform</span>
+    <div style={{
+      position: 'fixed', inset: 0, zIndex: 1000,
+      background: 'rgba(0,0,0,0.55)', backdropFilter: 'blur(4px)',
+      display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '24px',
+    }}>
+      <div style={{
+        background: 'white', borderRadius: '20px', width: '100%', maxWidth: '520px',
+        boxShadow: '0 24px 64px rgba(0,0,0,0.25)', overflow: 'hidden',
+        animation: 'popIn 0.25s cubic-bezier(0.34,1.56,0.64,1)',
+      }}>
+        {/* Header stripe */}
+        <div style={{
+          background: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)',
+          padding: '24px 28px 20px',
+        }}>
+          <div style={{ fontSize: '36px', marginBottom: '8px' }}>⚠️</div>
+          <div style={{ fontSize: '20px', fontWeight: '800', color: 'white', marginBottom: '4px' }}>
+            Evaluation Already Exists
           </div>
-          
-          <div style={styles.userSection}>
-            <div style={styles.userInfo}>
-              <span>👤</span>
-              <span style={{ fontSize: '14px', fontWeight: '500' }}>
-                {user.fullName || 'User'}
-              </span>
+          <div style={{ fontSize: '14px', color: 'rgba(255,255,255,0.85)' }}>
+            You can only submit one evaluation per year.
+          </div>
+        </div>
+
+        {/* Body */}
+        <div style={{ padding: '24px 28px' }}>
+          <div style={{ fontSize: '14px', color: '#374151', marginBottom: '16px', lineHeight: '1.6' }}>
+            An evaluation for <strong>{evaluation?.period}</strong> already exists in your account.
+            A new evaluation cannot be created until the current one is completed or a new year begins.
+          </div>
+
+          {/* Status chip */}
+          <div style={{
+            display: 'flex', alignItems: 'flex-start', gap: '12px',
+            background: meta.bg, borderRadius: '12px', padding: '14px 16px', marginBottom: '20px',
+          }}>
+            <div style={{ fontSize: '24px', lineHeight: 1 }}>{meta.icon}</div>
+            <div>
+              <div style={{ fontSize: '13px', fontWeight: '700', color: meta.color, marginBottom: '4px' }}>
+                Current Status: {meta.label}
+              </div>
+              <div style={{ fontSize: '13px', color: '#4b5563', lineHeight: '1.5' }}>
+                {meta.desc}
+              </div>
             </div>
-            <button 
-              onClick={handleLogout}
-              style={styles.logoutBtn}
-              onMouseEnter={(e) => e.target.style.background = '#dc2626'}
-              onMouseLeave={(e) => e.target.style.background = '#ef4444'}
+          </div>
+
+          {/* Status explanation legend */}
+          <div style={{
+            background: '#f9fafb', borderRadius: '10px', padding: '14px 16px', marginBottom: '20px',
+            border: '1px solid #e5e7eb',
+          }}>
+            <div style={{ fontSize: '12px', fontWeight: '700', color: '#6b7280', textTransform: 'uppercase', marginBottom: '10px' }}>
+              📖 Status Guide
+            </div>
+            {[
+              { icon: '📝', label: 'Created',      desc: 'Draft created, not yet started' },
+              { icon: '⏳', label: 'In Progress',  desc: 'Being filled in by the organization' },
+              { icon: '📤', label: 'Submitted',    desc: 'Awaiting evaluator review' },
+              { icon: '🔍', label: 'Proof Req.',   desc: 'Evaluator needs more evidence' },
+              { icon: '✅', label: 'Approved',     desc: 'Evaluation validated' },
+            ].map(s => (
+              <div key={s.label} style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+                <span style={{ fontSize: '14px' }}>{s.icon}</span>
+                <span style={{ fontSize: '12px', fontWeight: '600', color: '#374151', width: '80px' }}>{s.label}</span>
+                <span style={{ fontSize: '12px', color: '#6b7280' }}>{s.desc}</span>
+              </div>
+            ))}
+          </div>
+
+          {/* Buttons */}
+          <div style={{ display: 'flex', gap: '10px' }}>
+            <button
+              onClick={onClose}
+              style={{
+                flex: 1, padding: '12px', background: '#f3f4f6', border: 'none',
+                borderRadius: '10px', fontSize: '14px', fontWeight: '600',
+                color: '#374151', cursor: 'pointer',
+              }}
             >
-              Logout
+              ← Go Back
+            </button>
+            <button
+              onClick={onGoToEval}
+              style={{
+                flex: 2, padding: '12px',
+                background: 'linear-gradient(135deg, #2563eb 0%, #7c3aed 100%)',
+                border: 'none', borderRadius: '10px', fontSize: '14px',
+                fontWeight: '600', color: 'white', cursor: 'pointer',
+              }}
+            >
+              Open Current Evaluation →
             </button>
           </div>
         </div>
-      </header>
-      
-      <div style={styles.layout}>
-        {/* Sidebar */}
-        <aside style={styles.sidebar}>
-          <div 
-            style={styles.menuItem}
-            onClick={() => navigate('/organization/dashboard')}
-            onMouseEnter={(e) => e.currentTarget.style.background = '#f9fafb'}
-            onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-          >
-            <span>📊</span>
-            <span>Dashboard</span>
-          </div>
-          <div style={{...styles.menuItem, ...styles.menuItemActive}}>
-            <span>📝</span>
-            <span>Evaluations</span>
-          </div>
-          <div 
-            style={styles.menuItem}
-            onClick={() => navigate('/organization/results')}
-            onMouseEnter={(e) => e.currentTarget.style.background = '#f9fafb'}
-            onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-          >
-            <span>📈</span>
-            <span>Results</span>
-          </div>
-          <div 
-            style={styles.menuItem}
-            onMouseEnter={(e) => e.currentTarget.style.background = '#f9fafb'}
-            onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-          >
-            <span>⚙️</span>
-            <span>Settings</span>
-          </div>
-        </aside>
-        
-        {/* Main Content */}
-        <main style={styles.main}>
-          <div style={styles.card}>
-            <h1 style={styles.title}>Start New Evaluation</h1>
-            <p style={styles.subtitle}>
-              Create a new governance evaluation based on the 12 principles framework
-            </p>
-            
-            <div style={styles.infoBox}>
-              <div style={styles.infoTitle}>
-                <span>📋</span>
-                <span>What to expect:</span>
-              </div>
-              <div style={styles.infoText}>
-                This evaluation covers <strong>12 governance principles</strong> with multiple 
-                criteria for each. You'll assess your organization's maturity level (0-3) for 
-                each criterion and upload supporting evidence.
-              </div>
-            </div>
-            
-            <form onSubmit={handleSubmit} style={styles.form}>
-              <div style={styles.inputGroup}>
-                <label style={styles.label}>
-                  Evaluation Name <span style={{ color: '#ef4444' }}>*</span>
-                </label>
-                <input
-                  type="text"
-                  name="name"
-                  placeholder="e.g., Q1 2025 Governance Evaluation"
-                  value={formData.name}
-                  onChange={handleChange}
-                  style={styles.input}
-                  onFocus={(e) => e.target.style.borderColor = '#2563eb'}
-                  onBlur={(e) => e.target.style.borderColor = '#d1d5db'}
-                />
-                {errors.name && <p style={styles.error}>{errors.name}</p>}
-              </div>
-              
-              <div style={styles.inputGroup}>
-                <label style={styles.label}>
-                  Description (Optional)
-                </label>
-                <textarea
-                  name="description"
-                  placeholder="Brief description of this evaluation..."
-                  value={formData.description}
-                  onChange={handleChange}
-                  style={styles.textarea}
-                  onFocus={(e) => e.target.style.borderColor = '#2563eb'}
-                  onBlur={(e) => e.target.style.borderColor = '#d1d5db'}
-                />
-              </div>
-              
-              <div style={styles.inputGroup}>
-                <label style={styles.label}>
-                  Evaluation Period <span style={{ color: '#ef4444' }}>*</span>
-                </label>
-                <input
-                  type="text"
-                  name="period"
-                  placeholder="e.g., Q1 2025, January-March 2025"
-                  value={formData.period}
-                  onChange={handleChange}
-                  style={styles.input}
-                  onFocus={(e) => e.target.style.borderColor = '#2563eb'}
-                  onBlur={(e) => e.target.style.borderColor = '#d1d5db'}
-                />
-                {errors.period && <p style={styles.error}>{errors.period}</p>}
-              </div>
-              
-              <div style={styles.buttonGroup}>
-                <button
-                  type="button"
-                  style={styles.cancelBtn}
-                  onClick={() => navigate('/organization/evaluations')}
-                  onMouseEnter={(e) => e.target.style.background = '#e5e7eb'}
-                  onMouseLeave={(e) => e.target.style.background = '#f3f4f6'}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  style={styles.submitBtn}
-                  onMouseEnter={(e) => e.target.style.background = '#1d4ed8'}
-                  onMouseLeave={(e) => e.target.style.background = '#2563eb'}
-                >
-                  Create Evaluation →
-                </button>
-              </div>
-            </form>
-          </div>
-        </main>
       </div>
+
+      <style>{`
+        @keyframes popIn {
+          from { opacity: 0; transform: scale(0.85); }
+          to   { opacity: 1; transform: scale(1); }
+        }
+      `}</style>
     </div>
+  );
+};
+
+/* ─────────────────── Main Page ─────────────────── */
+const NewEvaluationPage = () => {
+  const navigate = useNavigate();
+  const [loading, setLoading] = useState(false);
+  const [checking, setChecking] = useState(true);
+  const [existingEvaluations, setExistingEvaluations] = useState([]);
+  const [error, setError] = useState('');
+  const [showBlockedModal, setShowBlockedModal] = useState(false);
+
+  useEffect(() => {
+    checkExisting();
+  }, []);
+
+  const checkExisting = async () => {
+    try {
+      const data = await evaluationService.getMyEvaluations();
+      setExistingEvaluations(data);
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const currentYear = new Date().getFullYear();
+  const currentYearEvaluation = existingEvaluations.find(e =>
+    String(e.period || '').includes(String(currentYear))
+  );
+  const hasCurrentYearEvaluation = Boolean(currentYearEvaluation);
+
+  const handleStart = async () => {
+    if (hasCurrentYearEvaluation) {
+      setShowBlockedModal(true);
+      return;
+    }
+    try {
+      setLoading(true);
+      setError('');
+      const evaluation = await evaluationService.createEvaluation({});
+      navigate(`/organization/evaluations/edit/${evaluation.evaluationId}`);
+    } catch (err) {
+      setError(err.response?.data?.error || 'Failed to create evaluation');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const styles = {
+    page: { minHeight: '100vh', background: '#f9fafb', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '24px' },
+    card: { background: 'white', borderRadius: '16px', padding: '48px', width: '100%', maxWidth: '560px', boxShadow: '0 4px 24px rgba(0,0,0,0.08)' },
+    icon: { fontSize: '56px', textAlign: 'center', marginBottom: '16px' },
+    title: { fontSize: '26px', fontWeight: 'bold', color: '#111827', textAlign: 'center', marginBottom: '8px' },
+    subtitle: { fontSize: '15px', color: '#6b7280', textAlign: 'center', marginBottom: '36px', lineHeight: '1.6' },
+    error: { padding: '12px 16px', background: '#fee2e2', border: '1px solid #fecaca', borderRadius: '8px', color: '#dc2626', fontSize: '14px', marginBottom: '20px' },
+    infoBox: { background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '10px', padding: '16px', marginBottom: '28px' },
+    infoTitle: { fontSize: '13px', fontWeight: '700', color: '#1e40af', marginBottom: '8px' },
+    infoItem: { fontSize: '13px', color: '#3b82f6', marginBottom: '4px' },
+    buttons: { display: 'flex', gap: '12px' },
+    cancelBtn: { flex: 1, padding: '14px', background: '#f3f4f6', color: '#374151', border: 'none', borderRadius: '10px', fontSize: '15px', fontWeight: '600', cursor: 'pointer' },
+    startBtn: { flex: 2, padding: '14px', background: 'linear-gradient(135deg, #2563eb 0%, #7c3aed 100%)', color: 'white', border: 'none', borderRadius: '10px', fontSize: '15px', fontWeight: '600', cursor: 'pointer' },
+  };
+
+  if (checking) {
+    return (
+      <div style={{ ...styles.page }}>
+        <div style={{ textAlign: 'center' }}>
+          <div style={{ fontSize: '40px' }}>⏳</div>
+          <p>Loading...</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      {showBlockedModal && (
+        <BlockedModal
+          evaluation={currentYearEvaluation}
+          onGoToEval={() => navigate(`/organization/evaluations/edit/${currentYearEvaluation.evaluationId}`)}
+          onClose={() => setShowBlockedModal(false)}
+        />
+      )}
+
+      <div style={styles.page}>
+        <div style={styles.card}>
+          <div style={styles.icon}>🏛️</div>
+          <h1 style={styles.title}>Start Annual Governance Evaluation</h1>
+          <p style={styles.subtitle}>
+            This evaluation is completed once per year and is automatically created for <strong>{currentYear}</strong>.
+          </p>
+
+          {error && <div style={styles.error}>⚠️ {error}</div>}
+
+          <div style={styles.infoBox}>
+            <div style={styles.infoTitle}>📋 What happens next:</div>
+            <div style={styles.infoItem}>✅ Evaluate each of the 12 governance principles</div>
+            <div style={styles.infoItem}>✅ Select maturity level (0–3) per criterion</div>
+            <div style={styles.infoItem}>✅ Upload supporting evidence documents</div>
+            <div style={styles.infoItem}>✅ Save drafts and continue later from the dashboard</div>
+          </div>
+
+          <div style={styles.buttons}>
+            <button style={styles.cancelBtn} onClick={() => navigate('/organization/evaluations')}>Cancel</button>
+            <button
+              style={{ ...styles.startBtn, opacity: loading ? 0.7 : 1 }}
+              onClick={handleStart}
+              disabled={loading}
+            >
+              {loading ? '⏳ Creating...' : `🚀 Start ${currentYear} Evaluation →`}
+            </button>
+          </div>
+        </div>
+      </div>
+    </>
   );
 };
 

@@ -1,508 +1,183 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
+import { useAuth } from '../../contexts/AuthContext';
+import evaluationService from '../../Services/evaluationService';
 
 const DashboardPage = () => {
   const navigate = useNavigate();
-  const user = JSON.parse(localStorage.getItem('governance_user') || '{}');
-  
-  const [stats, setStats] = useState({
-    activeEvaluations: 0,
-    completed: 0,
-    pendingReview: 0,
-    score: 0,
-  });
-  
-  const [recentActivity, setRecentActivity] = useState([]);
-  
-  useEffect(() => {
-    loadDashboardData();
-  }, []);
-  
-  const loadDashboardData = () => {
-    // Load evaluations from localStorage
-    let activeCount = 0;
-    let completedCount = 0;
-    let pendingCount = 0;
-    const activities = [];
-    
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (key && key.startsWith('evaluation_')) {
-        const evaluation = JSON.parse(localStorage.getItem(key));
-        
-        if (evaluation.status === 'draft') activeCount++;
-        if (evaluation.status === 'approved') completedCount++;
-        if (evaluation.status === 'submitted' || evaluation.status === 'under-review') pendingCount++;
-        
-        // Add to recent activity
-        activities.push({
-          type: evaluation.status === 'submitted' ? 'submitted' : 'draft',
-          text: evaluation.status === 'submitted' ? 'Evaluation submitted' : 'Draft saved',
-          date: evaluation.createdDate,
-        });
-      }
+  const { t } = useTranslation();
+  const { user } = useAuth();
+
+  const [evaluations, setEvaluations] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  const currentYear = new Date().getFullYear();
+
+  useEffect(() => { loadData(); }, []);
+
+  const loadData = async () => {
+    try {
+      const data = await evaluationService.getMyEvaluations();
+      
+      const enhancedData = await Promise.all(data.map(async (e) => {
+        if (e.status === 'PROOF_REQUESTED') {
+          try {
+            const reviews = await evaluationService.getCriterionReviews(e.evaluationId);
+            const flaggedCount = reviews.filter(r => r.proofRequested).length;
+            return { ...e, flaggedCount };
+          } catch (err) {
+            console.error('Error fetching reviews:', err);
+            return e;
+          }
+        }
+        return e;
+      }));
+      
+      setEvaluations(enhancedData);
+    } catch (err) {
+      console.error('Error loading dashboard:', err);
+    } finally {
+      setLoading(false);
     }
-    
-    // Sort activities by date
-    activities.sort((a, b) => new Date(b.date) - new Date(a.date));
-    
-    setStats({
-      activeEvaluations: activeCount,
-      completed: completedCount,
-      pendingReview: pendingCount,
-      score: completedCount > 0 ? 85 : 0, // Mock score
-    });
-    
-    setRecentActivity(activities.slice(0, 4));
   };
-  
-  const handleLogout = () => {
-    localStorage.removeItem('governance_token');
-    localStorage.removeItem('governance_user');
-    navigate('/login');
+
+  // Find current year's evaluation
+  const currentEval = evaluations.find(e =>
+    e.period && e.period.includes(String(currentYear))
+  );
+
+  const getStatusInfo = (status) => {
+    const map = {
+      CREATED:          { label: 'Not started',        color: '#6b7280', bg: '#f3f4f6', icon: '📋' },
+      IN_PROGRESS:      { label: 'In progress',        color: '#2563eb', bg: '#dbeafe', icon: '✏️' },
+      SUBMITTED:        { label: 'Under review',       color: '#7c3aed', bg: '#ede9fe', icon: '📤' },
+      PROOF_REQUESTED:  { label: 'Proof requested',    color: '#d97706', bg: '#fef3c7', icon: '⚠️' },
+      APPROVED:         { label: 'Approved',           color: '#059669', bg: '#d1fae5', icon: '✅' },
+      REJECTED:         { label: 'Rejected',           color: '#dc2626', bg: '#fee2e2', icon: '❌' },
+    };
+    return map[status] || map.CREATED;
   };
-  
-  const getTimeAgo = (dateString) => {
-    const date = new Date(dateString);
-    const now = new Date();
-    const diffInMs = now - date;
-    const diffInDays = Math.floor(diffInMs / (1000 * 60 * 60 * 24));
-    
-    if (diffInDays === 0) return 'Today';
-    if (diffInDays === 1) return '1 day ago';
-    if (diffInDays < 7) return `${diffInDays} days ago`;
-    if (diffInDays < 30) return `${Math.floor(diffInDays / 7)} week${Math.floor(diffInDays / 7) > 1 ? 's' : ''} ago`;
-    return date.toLocaleDateString();
+
+  const getActionLabel = (status) => {
+    if (status === 'CREATED')         return '▶️ Start Evaluation';
+    if (status === 'IN_PROGRESS')     return '✏️ Continue Evaluation';
+    if (status === 'PROOF_REQUESTED') return '🔄 Provide Proof';
+    if (status === 'APPROVED')        return '🏆 View Results';
+    if (status === 'SUBMITTED')       return '👁️ View Submission';
+    if (status === 'REJECTED')        return '🔄 View Details';
+    return '▶️ Open';
   };
-  
+
+  const handleAction = (evaluation) => {
+    if (['CREATED', 'IN_PROGRESS', 'PROOF_REQUESTED'].includes(evaluation.status)) {
+      navigate(`/organization/evaluations/edit/${evaluation.evaluationId}`);
+    } else if (evaluation.status === 'APPROVED') {
+      navigate('/organization/results');
+    } else {
+      navigate(`/organization/evaluations/edit/${evaluation.evaluationId}`);
+    }
+  };
+
   const styles = {
-    container: {
-      minHeight: '100vh',
-      background: '#f9fafb',
-    },
-    header: {
-      background: 'white',
-      borderBottom: '1px solid #e5e7eb',
-      padding: '16px 0',
-      position: 'sticky',
-      top: 0,
-      zIndex: 40,
-      boxShadow: '0 1px 3px rgba(0,0,0,0.1)',
-    },
-    headerContent: {
-      maxWidth: '1280px',
-      margin: '0 auto',
-      padding: '0 24px',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-    },
-    logo: {
-      display: 'flex',
-      alignItems: 'center',
-      gap: '8px',
-      cursor: 'pointer',
-    },
-    logoIcon: {
-      width: '40px',
-      height: '40px',
-      background: '#2563eb',
-      borderRadius: '8px',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      fontSize: '20px',
-    },
-    logoText: {
-      fontSize: '20px',
-      fontWeight: 'bold',
-      color: '#111827',
-    },
-    userSection: {
-      display: 'flex',
-      alignItems: 'center',
-      gap: '16px',
-    },
-    userInfo: {
-      display: 'flex',
-      alignItems: 'center',
-      gap: '8px',
-      padding: '8px 12px',
-      background: '#f3f4f6',
-      borderRadius: '8px',
-    },
-    logoutBtn: {
-      padding: '8px 16px',
-      background: '#ef4444',
-      color: 'white',
-      border: 'none',
-      borderRadius: '8px',
-      cursor: 'pointer',
-      fontSize: '14px',
-      fontWeight: '500',
-      transition: 'background 0.2s',
-    },
-    layout: {
-      display: 'flex',
-      maxWidth: '1280px',
-      margin: '0 auto',
-    },
-    sidebar: {
-      width: '250px',
-      background: 'white',
-      borderRight: '1px solid #e5e7eb',
-      padding: '24px 0',
-      height: 'calc(100vh - 64px)',
-      position: 'sticky',
-      top: '64px',
-    },
-    menuItem: {
-      display: 'flex',
-      alignItems: 'center',
-      gap: '12px',
-      padding: '12px 24px',
-      color: '#374151',
-      cursor: 'pointer',
-      fontSize: '14px',
-      fontWeight: '500',
-      transition: 'background 0.2s',
-    },
-    menuItemActive: {
-      background: '#eff6ff',
-      color: '#2563eb',
-      borderLeft: '3px solid #2563eb',
-    },
-    main: {
-      flex: 1,
-      padding: '32px 24px',
-    },
-    pageTitle: {
-      fontSize: '32px',
-      fontWeight: 'bold',
-      color: '#111827',
-      marginBottom: '8px',
-    },
-    pageSubtitle: {
-      color: '#6b7280',
-      marginBottom: '32px',
-    },
-    statsGrid: {
-      display: 'grid',
-      gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))',
-      gap: '24px',
-      marginBottom: '32px',
-    },
-    statCard: {
-      background: 'white',
-      borderRadius: '12px',
-      padding: '24px',
-      boxShadow: '0 1px 3px rgba(0,0,0,0.1)',
-      transition: 'box-shadow 0.2s',
-      cursor: 'pointer',
-    },
-    statContent: {
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-    },
-    statInfo: {
-      display: 'flex',
-      flexDirection: 'column',
-    },
-    statLabel: {
-      fontSize: '14px',
-      color: '#6b7280',
-      marginBottom: '8px',
-    },
-    statValue: {
-      fontSize: '36px',
-      fontWeight: 'bold',
-      color: '#111827',
-    },
-    statIcon: {
-      width: '48px',
-      height: '48px',
-      borderRadius: '12px',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      fontSize: '24px',
-    },
-    section: {
-      background: 'white',
-      borderRadius: '12px',
-      padding: '24px',
-      boxShadow: '0 1px 3px rgba(0,0,0,0.1)',
+    container: { padding: '28px', maxWidth: '1200px', margin: '0 auto' },
+    welcome: { marginBottom: '28px' },
+    welcomeTitle: { fontSize: '26px', fontWeight: 'bold', color: '#111827', marginBottom: '4px' },
+    welcomeSub: { fontSize: '15px', color: '#6b7280' },
+
+    // Current year evaluation card — big and prominent
+    currentEvalCard: {
+      background: 'linear-gradient(135deg, #1e3a8a 0%, #7c3aed 100%)',
+      borderRadius: '16px',
+      padding: '28px',
       marginBottom: '24px',
-    },
-    sectionHeader: {
+      color: 'white',
       display: 'flex',
       justifyContent: 'space-between',
       alignItems: 'center',
-      marginBottom: '20px',
+      gap: '20px',
     },
-    sectionTitle: {
-      fontSize: '20px',
-      fontWeight: '600',
-      color: '#111827',
+    currentEvalLeft: {},
+    currentEvalYear: { fontSize: '13px', fontWeight: '600', opacity: 0.8, marginBottom: '6px', textTransform: 'uppercase', letterSpacing: '0.08em' },
+    currentEvalTitle: { fontSize: '22px', fontWeight: '800', marginBottom: '10px' },
+    currentEvalStatus: (info) => ({
+      display: 'inline-flex', alignItems: 'center', gap: '6px',
+      padding: '4px 12px', borderRadius: '20px', fontSize: '13px', fontWeight: '600',
+      background: 'rgba(255,255,255,0.2)', color: 'white',
+    }),
+    currentEvalBtn: {
+      padding: '12px 24px', background: 'white', color: '#1e3a8a',
+      border: 'none', borderRadius: '10px', fontSize: '14px', fontWeight: '700',
+      cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0,
     },
-    viewAllLink: {
-      fontSize: '14px',
-      color: '#2563eb',
-      cursor: 'pointer',
-      fontWeight: '500',
+    noEvalCard: {
+      background: '#f9fafb', border: '2px dashed #d1d5db',
+      borderRadius: '16px', padding: '28px', marginBottom: '24px',
+      textAlign: 'center',
     },
-    activityList: {
-      display: 'flex',
-      flexDirection: 'column',
-      gap: '16px',
-    },
-    activityItem: {
-      display: 'flex',
-      alignItems: 'center',
-      gap: '12px',
-      padding: '12px',
-      background: '#f9fafb',
-      borderRadius: '8px',
-    },
-    activityIcon: {
-      width: '40px',
-      height: '40px',
-      borderRadius: '8px',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      fontSize: '18px',
-    },
-    activityText: {
-      flex: 1,
-    },
-    activityTitle: {
-      fontSize: '14px',
-      fontWeight: '500',
-      color: '#111827',
-      marginBottom: '4px',
-    },
-    activityDate: {
-      fontSize: '12px',
-      color: '#6b7280',
-    },
-    quickActions: {
-      display: 'grid',
-      gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
-      gap: '16px',
-    },
-    actionButton: {
-      padding: '20px',
-      background: '#2563eb',
-      color: 'white',
+    noEvalTitle: { fontSize: '16px', fontWeight: '600', color: '#374151', marginBottom: '6px' },
+    noEvalSub: { fontSize: '14px', color: '#6b7280' },
+    noEvalBtn: {
+      marginTop: '14px',
+      padding: '12px 20px',
+      background: 'linear-gradient(135deg, #2563eb 0%, #7c3aed 100%)',
       border: 'none',
-      borderRadius: '12px',
+      borderRadius: '10px',
+      color: 'white',
+      fontWeight: '700',
       cursor: 'pointer',
-      fontSize: '16px',
-      fontWeight: '600',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: '12px',
-      transition: 'background 0.2s',
     },
-    actionButtonSecondary: {
-      background: 'white',
-      color: '#374151',
-      border: '2px solid #e5e7eb',
-    },
+
   };
-  
-  const statsData = [
-    { 
-      label: 'Active Evaluations', 
-      value: stats.activeEvaluations, 
-      icon: '📝', 
-      color: '#3b82f6',
-      bgColor: '#dbeafe'
-    },
-    { 
-      label: 'Completed', 
-      value: stats.completed, 
-      icon: '✅', 
-      color: '#10b981',
-      bgColor: '#d1fae5'
-    },
-    { 
-      label: 'Pending Review', 
-      value: stats.pendingReview, 
-      icon: '⏳', 
-      color: '#f59e0b',
-      bgColor: '#fef3c7'
-    },
-    { 
-      label: 'Latest Score', 
-      value: stats.score, 
-      icon: '🏆', 
-      color: '#8b5cf6',
-      bgColor: '#ede9fe'
-    },
-  ];
-  
+
+  if (loading) return (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '60vh', flexDirection: 'column', gap: '16px' }}>
+      <div style={{ fontSize: '40px' }}>⏳</div><p style={{ color: '#6b7280' }}>Loading...</p>
+    </div>
+  );
+
   return (
     <div style={styles.container}>
-      {/* Header */}
-      <header style={styles.header}>
-        <div style={styles.headerContent}>
-          <div style={styles.logo} onClick={() => navigate('/organization/dashboard')}>
-            <div style={styles.logoIcon}>🛡️</div>
-            <span style={styles.logoText}>Governance Platform</span>
-          </div>
-          
-          <div style={styles.userSection}>
-            <div style={styles.userInfo}>
-              <span>👤</span>
-              <span style={{ fontSize: '14px', fontWeight: '500' }}>
-                {user.fullName || 'User'}
-              </span>
+      {/* Welcome */}
+      <div style={styles.welcome}>
+        <div style={styles.welcomeTitle}>Welcome, {user?.name || 'Organization'} 👋</div>
+        <div style={styles.welcomeSub}>Your annual evaluation is managed here.</div>
+      </div>
+
+      {/* Current Year Evaluation — Main Feature */}
+      {currentEval ? (
+        <div style={styles.currentEvalCard}>
+          <div style={styles.currentEvalLeft}>
+            <div style={styles.currentEvalYear}>📅 {currentYear} Annual Evaluation</div>
+            <div style={styles.currentEvalTitle}>{currentEval.name}</div>
+            <div style={styles.currentEvalStatus(getStatusInfo(currentEval.status))}>
+              {getStatusInfo(currentEval.status).icon} {getStatusInfo(currentEval.status).label}
             </div>
-            <button 
-              onClick={handleLogout}
-              style={styles.logoutBtn}
-              onMouseEnter={(e) => e.target.style.background = '#dc2626'}
-              onMouseLeave={(e) => e.target.style.background = '#ef4444'}
-            >
-              Logout
-            </button>
-          </div>
-        </div>
-      </header>
-      
-      <div style={styles.layout}>
-        {/* Sidebar */}
-        <aside style={styles.sidebar}>
-          <div style={{...styles.menuItem, ...styles.menuItemActive}}>
-            <span>📊</span>
-            <span>Dashboard</span>
-          </div>
-          <div 
-            style={styles.menuItem}
-            onClick={() => navigate('/organization/evaluations')}
-            onMouseEnter={(e) => e.currentTarget.style.background = '#f9fafb'}
-            onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-          >
-            <span>📝</span>
-            <span>Evaluations</span>
-          </div>
-          <div 
-            style={styles.menuItem}
-            onClick={() => navigate('/organization/results')}
-            onMouseEnter={(e) => e.currentTarget.style.background = '#f9fafb'}
-            onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-          >
-            <span>📈</span>
-            <span>Results</span>
-          </div>
-          <div 
-            style={styles.menuItem}
-            onMouseEnter={(e) => e.currentTarget.style.background = '#f9fafb'}
-            onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-          >
-            <span>⚙️</span>
-            <span>Settings</span>
-          </div>
-        </aside>
-        
-        {/* Main Content */}
-        <main style={styles.main}>
-          <h1 style={styles.pageTitle}>Dashboard</h1>
-          <p style={styles.pageSubtitle}>
-            Welcome back, {user.fullName || 'User'}!
-          </p>
-          
-          {/* Stats Grid */}
-          <div style={styles.statsGrid}>
-            {statsData.map((stat, index) => (
-              <div 
-                key={index}
-                style={styles.statCard}
-                onMouseEnter={(e) => e.currentTarget.style.boxShadow = '0 10px 15px rgba(0,0,0,0.1)'}
-                onMouseLeave={(e) => e.currentTarget.style.boxShadow = '0 1px 3px rgba(0,0,0,0.1)'}
-              >
-                <div style={styles.statContent}>
-                  <div style={styles.statInfo}>
-                    <p style={styles.statLabel}>{stat.label}</p>
-                    <p style={styles.statValue}>{stat.value}</p>
-                  </div>
-                  <div style={{
-                    ...styles.statIcon,
-                    background: stat.bgColor,
-                  }}>
-                    {stat.icon}
-                  </div>
-                </div>
+              {currentEval.totalScore > 0 && (
+              <div style={{ marginTop: '8px', fontSize: '14px', opacity: 0.9 }}>
+                Score: {Math.round(currentEval.totalScore)}%
               </div>
-            ))}
-          </div>
-          
-          {/* Quick Actions */}
-          <div style={styles.section}>
-            <h2 style={styles.sectionTitle}>Quick Actions</h2>
-            <div style={styles.quickActions}>
-              <button
-                style={styles.actionButton}
-                onClick={() => navigate('/organization/evaluations/new')}
-                onMouseEnter={(e) => e.target.style.background = '#1d4ed8'}
-                onMouseLeave={(e) => e.target.style.background = '#2563eb'}
-              >
-                <span>➕</span>
-                <span>Start New Evaluation</span>
-              </button>
-              <button
-                style={{...styles.actionButton, ...styles.actionButtonSecondary}}
-                onClick={() => navigate('/organization/results')}
-                onMouseEnter={(e) => e.target.style.background = '#f9fafb'}
-                onMouseLeave={(e) => e.target.style.background = 'white'}
-              >
-                <span>📊</span>
-                <span>View Results</span>
-              </button>
-            </div>
-          </div>
-          
-          {/* Recent Activity */}
-          <div style={styles.section}>
-            <div style={styles.sectionHeader}>
-              <h2 style={styles.sectionTitle}>Recent Activity</h2>
-              <span 
-                style={styles.viewAllLink}
-                onClick={() => navigate('/organization/evaluations')}
-              >
-                View all →
-              </span>
-            </div>
-            
-            {recentActivity.length > 0 ? (
-              <div style={styles.activityList}>
-                {recentActivity.map((activity, index) => (
-                  <div key={index} style={styles.activityItem}>
-                    <div style={{
-                      ...styles.activityIcon,
-                      background: activity.type === 'submitted' ? '#d1fae5' : '#dbeafe'
-                    }}>
-                      {activity.type === 'submitted' ? '✅' : '📝'}
-                    </div>
-                    <div style={styles.activityText}>
-                      <p style={styles.activityTitle}>{activity.text}</p>
-                      <p style={styles.activityDate}>{getTimeAgo(activity.date)}</p>
-                    </div>
-                  </div>
-                ))}
+            )}
+            {currentEval.status === 'PROOF_REQUESTED' && currentEval.flaggedCount > 0 && (
+              <div style={{ marginTop: '12px', fontSize: '13px', fontWeight: '700', padding: '6px 12px', background: 'rgba(255,255,255,0.15)', borderRadius: '8px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                ⚠️ Requires proof for {currentEval.flaggedCount} criteria
               </div>
-            ) : (
-              <p style={{ textAlign: 'center', color: '#6b7280', padding: '40px 0' }}>
-                No recent activity. Start a new evaluation to get started!
-              </p>
             )}
           </div>
-        </main>
-      </div>
+          <button style={styles.currentEvalBtn} onClick={() => handleAction(currentEval)}>
+            {getActionLabel(currentEval.status)}
+          </button>
+        </div>
+      ) : (
+        <div style={styles.noEvalCard}>
+          <div style={{ fontSize: '40px', marginBottom: '12px' }}>📋</div>
+          <div style={styles.noEvalTitle}>No evaluation for {currentYear} yet</div>
+          <div style={styles.noEvalSub}>Start your annual evaluation to fill the form and save drafts.</div>
+          <button style={styles.noEvalBtn} onClick={() => navigate('/organization/evaluations/new')}>
+            ➕ Start {currentYear} Evaluation
+          </button>
+        </div>
+      )}
     </div>
   );
 };

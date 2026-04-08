@@ -1,0 +1,60 @@
+GOVERNANCE DATA — PostgreSQL / pgAdmin
+=======================================
+
+MODEL (what the app uses)
+-------------------------
+• principles          → 12 principes (name, description, order_index, …)
+• practices           → bonnes pratiques (name, description, order_index, principle_id)
+• criteria            → critères (description, order_index, practice_id)
+
+Framework metadata (expected documentation, not the organisation’s uploaded file):
+• criteria.evidence_text   → « Preuves » attendues (texte)
+• criteria.reference_text  → « Références » légales / normatives
+
+The MATURITY LEVEL 0–3 chosen by the organisation is NOT stored on criteria: it lives in
+evaluation_responses.maturity_level per evaluation, with evidence_file / comments there.
+
+COLUMNS (Hibernate may add these automatically with spring.jpa.hibernate.ddl-auto=update)
+--------------------------------------------------------------------------------------
+If you insert manually before starting the app, run once:
+
+  ALTER TABLE criteria ADD COLUMN IF NOT EXISTS evidence_text TEXT;
+  ALTER TABLE criteria ADD COLUMN IF NOT EXISTS reference_text TEXT;
+
+INSERT ORDER
+------------
+1) principles
+2) practices   (FK principle_id)
+3) criteria    (FK practice_id, optional evidence_text, reference_text)
+
+OPTION A — Load via application (empty DB only)
+-----------------------------------------------
+1. Put your full tree in:
+   EvaluationPlatformBackend/evaluation-platform/src/main/resources/governance/seed.json
+   (same JSON shape as the bundled example: principles[].practices[].criteria[])
+
+2. In application.properties set:
+   governance.seed.enabled=true
+
+3. Start the backend once. It only seeds if the principles table is empty.
+
+4. Set governance.seed.enabled=false again so you do not duplicate rows on restart.
+
+OPTION B — Pure pgAdmin SQL
+---------------------------
+• Export the structure from seed.json and translate to INSERT statements, or
+• Use Query Tool: INSERT INTO principles (...) RETURNING principle_id; then INSERT practices
+  with that id; then INSERT criteria with practice_id.
+
+• Escape single quotes in French text by doubling them: O''organisme
+
+• After inserts, the form loads GET /api/governance/framework (authenticated) and uses
+  principleId / practiceId / criterionId from the database in evaluation_responses.
+
+NOTES
+-----
+• If you already have evaluations, changing criterion IDs will break old responses.
+  Prefer loading the full framework once on a fresh database, or migrate IDs carefully.
+
+• The file seed.json in the repo contains Principe 1 (Finalité) only as a complete example.
+  Duplicate the same JSON pattern for principes 2–12 from your document.

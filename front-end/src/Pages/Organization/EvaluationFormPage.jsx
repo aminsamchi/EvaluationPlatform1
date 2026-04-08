@@ -1,863 +1,746 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { GOVERNANCE_PRINCIPLES, MATURITY_LEVELS } from '../../utils/constants';
+import { useAuth } from '../../contexts/AuthContext';
+import evaluationService from '../../Services/evaluationService';
+import fileService from '../../Services/fileService';
+import governanceService from '../../Services/governanceService';
+import { GOVERNANCE_PRINCIPLES, MATURITY_LEVEL_OPTIONS } from '../../utils/constants';
+import { normalizeGovernanceFramework } from '../../utils/governanceFramework';
 
 const EvaluationFormPage = () => {
   const navigate = useNavigate();
   const { id } = useParams();
-  const user = JSON.parse(localStorage.getItem('governance_user') || '{}');
-  
+  const { user } = useAuth();
+
   const [evaluation, setEvaluation] = useState(null);
   const [responses, setResponses] = useState({});
-  const [expandedPrinciples, setExpandedPrinciples] = useState([1]); // First principle expanded by default
+  const [uploadingKey, setUploadingKey] = useState(null);
+  const [expandedPrinciples, setExpandedPrinciples] = useState([1]);
   const [expandedPractices, setExpandedPractices] = useState({});
   const [saving, setSaving] = useState(false);
-  
+  const [submitting, setSubmitting] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [saveMessage, setSaveMessage] = useState('');
+  const [framework, setFramework] = useState(null);
+  const [fwLoading, setFwLoading] = useState(true);
+
+  // Criteria flagged for proof by evaluator (PROOF_REQUESTED status)
+  const [proofRequestedCriteria, setProofRequestedCriteria] = useState([]);
+
+  // Validation
+  const [missingCriteriaModal, setMissingCriteriaModal] = useState(null); // { missing, missingEvidence }
+  const [evidenceErrors, setEvidenceErrors] = useState({}); // key -> true
+  const [submitAttempted, setSubmitAttempted] = useState(false);
+
   useEffect(() => {
-    loadEvaluation();
-  }, [id]);
-  
-  const loadEvaluation = () => {
-    const data = localStorage.getItem(`evaluation_${id}`);
-    if (data) {
-      const evalData = JSON.parse(data);
-      setEvaluation(evalData);
-      setResponses(evalData.responses || {});
-    } else {
-      alert('Evaluation not found!');
+    let cancelled = false;
+    (async () => {
+      try {
+        const data = await governanceService.getFramework();
+        if (!cancelled) setFramework(normalizeGovernanceFramework(data));
+      } catch (e) {
+        console.warn('Using static governance framework:', e);
+        if (!cancelled) setFramework(GOVERNANCE_PRINCIPLES);
+      } finally {
+        if (!cancelled) setFwLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => { loadEvaluation(); }, [id]);
+
+  const GOVERNANCE = framework || GOVERNANCE_PRINCIPLES;
+
+  const loadEvaluation = async () => {
+    try {
+      setLoading(true);
+      const data = await evaluationService.getEvaluationById(id);
+      setEvaluation(data);
+
+      // Load existing responses
+      try {
+        const existing = await evaluationService.getResponses(id);
+        const map = {};
+        existing.forEach(r => {
+          const key = `${r.principleId}-${r.practiceId}-${r.criterionId}`;
+          map[key] = {
+            principleId: r.principleId,
+            practiceId: r.practiceId,
+            criterionId: r.criterionId,
+            maturityLevel: r.maturityLevel,
+            comments: r.comments || '',
+            evidence: r.evidence || '',
+            evidenceFile: r.evidenceFile || null,
+          };
+        });
+        setResponses(map);
+      } catch (e) { /* no responses yet */ }
+
+      // If proof requested, load which criteria need proof
+      if (data.status === 'PROOF_REQUESTED') {
+        try {
+          const reviews = await evaluationService.getCriterionReviews(id);
+          const flagged = reviews.filter(r => r.proofRequested);
+          setProofRequestedCriteria(flagged);
+        } catch (e) { /* no reviews */ }
+      }
+
+    } catch (err) {
+      console.error('Error loading evaluation:', err);
       navigate('/organization/evaluations');
+    } finally {
+      setLoading(false);
     }
   };
-  
-  const handleMaturityChange = (principleId, practiceId, criterionId, level) => {
-    const key = `${principleId}-${practiceId}-${criterionId}`;
-    
-    setResponses(prev => ({
-      ...prev,
-      [key]: {
-        ...prev[key],
-        principleId,
-        practiceId,
-        criterionId,
-        maturityLevel: level,
-      }
-    }));
-  };
-  
-  const handleCommentChange = (principleId, practiceId, criterionId, comment) => {
-    const key = `${principleId}-${practiceId}-${criterionId}`;
-    
-    setResponses(prev => ({
-      ...prev,
-      [key]: {
-        ...prev[key],
-        principleId,
-        practiceId,
-        criterionId,
-        comment,
-      }
-    }));
-  };
-  
-  const handleFileUpload = (principleId, practiceId, criterionId, event) => {
-    const file = event.target.files[0];
-    if (!file) return;
-    
-    const key = `${principleId}-${practiceId}-${criterionId}`;
-    
-    setResponses(prev => ({
-      ...prev,
-      [key]: {
-        ...prev[key],
-        principleId,
-        practiceId,
-        criterionId,
-        fileName: file.name,
-        fileSize: file.size,
-        fileType: file.type,
-      }
-    }));
-  };
-  
-  const togglePrinciple = (principleId) => {
-    setExpandedPrinciples(prev => 
-      prev.includes(principleId)
-        ? prev.filter(id => id !== principleId)
-        : [...prev, principleId]
+
+  const isProofRequested = (principleId, practiceId, criterionId) => {
+    return proofRequestedCriteria.some(
+      r => r.principleId == principleId &&
+           r.practiceId == practiceId &&
+           r.criterionId == criterionId
     );
   };
-  
-  const togglePractice = (principleId, practiceId) => {
-    const key = `${principleId}-${practiceId}`;
-    setExpandedPractices(prev => ({
+
+  const getProofComment = (principleId, practiceId, criterionId) => {
+    const found = proofRequestedCriteria.find(
+      r => r.principleId == principleId &&
+           r.practiceId == practiceId &&
+           r.criterionId == criterionId
+    );
+    return found?.proofRequestComment || '';
+  };
+
+  // In PROOF_REQUESTED mode, only allow editing flagged criteria
+  const isEditable = (principleId, practiceId, criterionId) => {
+    if (!evaluation) return false;
+    if (evaluation.status === 'SUBMITTED' || evaluation.status === 'APPROVED') return false;
+    if (evaluation.status === 'PROOF_REQUESTED') {
+      return isProofRequested(principleId, practiceId, criterionId);
+    }
+    return true;
+  };
+
+  const handleMaturityChange = (principleId, practiceId, criterionId, level) => {
+    if (!isEditable(principleId, practiceId, criterionId)) return;
+    const key = `${principleId}-${practiceId}-${criterionId}`;
+    setResponses(prev => ({
       ...prev,
-      [key]: !prev[key]
+      [key]: { ...prev[key], principleId, practiceId, criterionId, maturityLevel: level },
     }));
   };
-  
+
+  const handleCommentChange = (principleId, practiceId, criterionId, comment) => {
+    if (!isEditable(principleId, practiceId, criterionId)) return;
+    const key = `${principleId}-${practiceId}-${criterionId}`;
+    setResponses(prev => ({
+      ...prev,
+      [key]: { ...prev[key], principleId, practiceId, criterionId, comments: comment },
+    }));
+  };
+
+  const handleFileUpload = async (principleId, practiceId, criterionId, file) => {
+    if (!file || !isEditable(principleId, practiceId, criterionId)) return;
+    const key = `${principleId}-${practiceId}-${criterionId}`;
+    setUploadingKey(key);
+    try {
+      const result = await fileService.uploadFile(file, id, criterionId);
+      setResponses(prev => ({
+        ...prev,
+        [key]: {
+          ...prev[key],
+          principleId, practiceId, criterionId,
+          evidenceFile: result.filename,
+          evidenceFileName: result.originalFilename,
+        },
+      }));
+      // Clear evidence error for this key once file is uploaded
+      setEvidenceErrors(prev => { const next = { ...prev }; delete next[key]; return next; });
+    } catch (err) {
+      console.error('Upload failed:', err);
+      alert('File upload failed. Please try again.');
+    } finally {
+      setUploadingKey(null);
+    }
+  };
+
+  const togglePrinciple = (pid) => {
+    setExpandedPrinciples(prev =>
+      prev.includes(pid) ? prev.filter(p => p !== pid) : [...prev, pid]
+    );
+  };
+
+  const togglePractice = (pid, prId) => {
+    const key = `${pid}-${prId}`;
+    setExpandedPractices(prev => ({ ...prev, [key]: !prev[key] }));
+  };
+
   const calculateProgress = () => {
-    const totalCriteria = GOVERNANCE_PRINCIPLES.reduce((sum, principle) => {
-      return sum + principle.practices.reduce((pSum, practice) => {
-        return pSum + practice.criteria.length;
-      }, 0);
-    }, 0);
-    
-    const completedCriteria = Object.values(responses).filter(r => r.maturityLevel !== null && r.maturityLevel !== undefined).length;
-    
-    return totalCriteria > 0 ? Math.round((completedCriteria / totalCriteria) * 100) : 0;
+    const total = GOVERNANCE.reduce((s, p) =>
+      s + p.practices.reduce((ps, pr) => ps + pr.criteria.length, 0), 0);
+    const done = Object.values(responses).filter(
+      r => r.maturityLevel !== null && r.maturityLevel !== undefined
+    ).length;
+    return total > 0 ? Math.round((done / total) * 100) : 0;
   };
-  
+
   const getPrincipleProgress = (principle) => {
-    const totalCriteria = principle.practices.reduce((sum, practice) => sum + practice.criteria.length, 0);
-    
-    const completedCriteria = principle.practices.reduce((sum, practice) => {
-      return sum + practice.criteria.filter(criterion => {
-        const key = `${principle.id}-${practice.id}-${criterion.id}`;
-        return responses[key]?.maturityLevel !== null && responses[key]?.maturityLevel !== undefined;
-      }).length;
-    }, 0);
-    
-    return { completed: completedCriteria, total: totalCriteria };
+    const total = principle.practices.reduce((s, p) => s + p.criteria.length, 0);
+    const done = principle.practices.reduce((s, practice) =>
+      s + practice.criteria.filter(c => {
+        const key = `${principle.id}-${practice.id}-${c.id}`;
+        return responses[key]?.maturityLevel !== undefined && responses[key]?.maturityLevel !== null;
+      }).length, 0);
+    return { done, total };
   };
-  
-  const handleSaveDraft = () => {
-    if (!evaluation) return;
-    
-    setSaving(true);
-    
-    const updatedEvaluation = {
-      ...evaluation,
-      responses,
-      lastModified: new Date().toISOString(),
-      status: 'draft',
-    };
-    
-    localStorage.setItem(`evaluation_${id}`, JSON.stringify(updatedEvaluation));
-    
-    setTimeout(() => {
+
+  const buildResponsesArray = (includeAll = false) => {
+    let list = [];
+    if (includeAll) {
+      GOVERNANCE.forEach(principle => {
+        principle.practices.forEach(practice => {
+          practice.criteria.forEach(criterion => {
+            const key = `${principle.id}-${practice.id}-${criterion.id}`;
+            const r = responses[key];
+            list.push({
+              principleId: principle.id,
+              practiceId: practice.id,
+              criterionId: criterion.id,
+              maturityLevel: r?.maturityLevel ?? 0,
+              comments: r?.comments || '',
+              evidence: r?.evidence || '',
+              evidenceFile: r?.evidenceFile || null,
+            });
+          });
+        });
+      });
+    } else {
+      list = Object.values(responses).map(r => ({
+        principleId: r.principleId,
+        practiceId: r.practiceId,
+        criterionId: r.criterionId,
+        maturityLevel: r.maturityLevel ?? 0,
+        comments: r.comments || '',
+        evidence: r.evidence || '',
+        evidenceFile: r.evidenceFile || null,
+      }));
+    }
+    return list;
+  };
+
+  const handleSaveDraft = async () => {
+    try {
+      setSaving(true);
+      await evaluationService.saveResponses(id, buildResponsesArray(false));
+      setSaveMessage('✅ Saved!');
+      setTimeout(() => setSaveMessage(''), 3000);
+    } catch (err) {
+      setSaveMessage('❌ Save failed');
+      setTimeout(() => setSaveMessage(''), 3000);
+    } finally {
       setSaving(false);
-      alert('Draft saved successfully!');
-    }, 500);
+    }
   };
-  
-  const handleSubmit = () => {
-    const progress = calculateProgress();
-    
-    if (progress < 100) {
-      if (!window.confirm(`Your evaluation is only ${progress}% complete. Do you want to submit anyway?`)) {
+
+  const confirmSubmit = async () => {
+    setMissingCriteriaModal(null);
+    try {
+      setSubmitting(true);
+      // When submitting, we forcefully send ALL criteria so missing ones default to 0
+      await evaluationService.saveResponses(id, buildResponsesArray(true));
+      await evaluationService.submitEvaluation(id);
+      navigate('/organization/evaluations');
+    } catch (err) {
+      alert('Submission failed. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSubmit = async () => {
+    if (evaluation?.status !== 'PROOF_REQUESTED') {
+      // Build full list of all criteria
+      const allCriteria = [];
+      GOVERNANCE.forEach(principle => {
+        principle.practices.forEach(practice => {
+          practice.criteria.forEach(criterion => {
+            allCriteria.push({ principleId: principle.id, practiceId: practice.id, criterionId: criterion.id });
+          });
+        });
+      });
+
+      const missing = allCriteria.filter(c => {
+        const key = `${c.principleId}-${c.practiceId}-${c.criterionId}`;
+        const r = responses[key];
+        return r === undefined || r.maturityLevel === undefined || r.maturityLevel === null;
+      });
+
+      const newEvidenceErrors = {};
+      const missingEvidence = allCriteria.filter(c => {
+        const key = `${c.principleId}-${c.practiceId}-${c.criterionId}`;
+        const r = responses[key];
+        if (r && (r.maturityLevel === 2 || r.maturityLevel === 3) && !r.evidenceFile) {
+          newEvidenceErrors[key] = true;
+          return true;
+        }
+        return false;
+      });
+
+      setEvidenceErrors(newEvidenceErrors);
+
+      if (missing.length > 0 || missingEvidence.length > 0) {
+        setSubmitAttempted(true);
+        setMissingCriteriaModal({ missing, missingEvidence });
         return;
       }
     }
-    
-    const updatedEvaluation = {
-      ...evaluation,
-      responses,
-      status: 'submitted',
-      submittedDate: new Date().toISOString(),
-    };
-    
-    localStorage.setItem(`evaluation_${id}`, JSON.stringify(updatedEvaluation));
-    
-    alert('Evaluation submitted successfully!');
-    navigate(`/organization/evaluations/${id}`);
+
+    confirmSubmit();
   };
-  
-  const handleLogout = () => {
-    localStorage.removeItem('governance_token');
-    localStorage.removeItem('governance_user');
-    navigate('/login');
-  };
-  
+
+  const maturityColors = ['#dc2626', '#d97706', '#2563eb', '#059669'];
+
   const styles = {
-    container: {
-      minHeight: '100vh',
-      background: '#f9fafb',
+    page: { minHeight: '100vh', background: '#f1f5f9' },
+    topBar: {
+      background: 'white', borderBottom: '1px solid #e5e7eb',
+      padding: '12px 24px', display: 'flex', alignItems: 'center',
+      justifyContent: 'space-between', position: 'sticky', top: 0,
+      zIndex: 50, boxShadow: '0 1px 3px rgba(0,0,0,0.08)',
     },
-    header: {
-      background: 'white',
-      borderBottom: '1px solid #e5e7eb',
-      padding: '16px 0',
-      position: 'sticky',
-      top: 0,
-      zIndex: 50,
-      boxShadow: '0 1px 3px rgba(0,0,0,0.1)',
+    topLeft: { display: 'flex', alignItems: 'center', gap: '12px' },
+    backBtn: { padding: '7px 14px', background: '#f3f4f6', border: 'none', borderRadius: '7px', cursor: 'pointer', fontSize: '13px', fontWeight: '500' },
+    evalName: { fontSize: '16px', fontWeight: '700', color: '#111827' },
+    statusBadge: (status) => {
+      const colors = {
+        CREATED: ['#f3f4f6', '#374151'],
+        IN_PROGRESS: ['#dbeafe', '#1e40af'],
+        SUBMITTED: ['#e0e7ff', '#4338ca'],
+        PROOF_REQUESTED: ['#fef3c7', '#92400e'],
+        APPROVED: ['#d1fae5', '#065f46'],
+        REJECTED: ['#fee2e2', '#991b1b'],
+      };
+      const [bg, color] = colors[status] || ['#f3f4f6', '#374151'];
+      return { padding: '3px 10px', borderRadius: '10px', fontSize: '11px', fontWeight: '700', background: bg, color };
     },
-    headerContent: {
-      maxWidth: '1400px',
-      margin: '0 auto',
-      padding: '0 24px',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'space-between',
+    topRight: { display: 'flex', alignItems: 'center', gap: '10px' },
+    saveMsg: { fontSize: '13px', color: '#059669', fontWeight: '500' },
+    saveDraftBtn: { padding: '8px 16px', background: '#f3f4f6', border: 'none', borderRadius: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: '600' },
+    submitBtn: { padding: '8px 20px', background: 'linear-gradient(135deg, #2563eb 0%, #7c3aed 100%)', border: 'none', borderRadius: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: '600', color: 'white' },
+    layout: { maxWidth: '1300px', margin: '0 auto', display: 'flex', gap: '20px', padding: '20px 24px' },
+    sidebar: { width: '250px', flexShrink: 0, position: 'sticky', top: '65px', height: 'fit-content', maxHeight: 'calc(100vh - 85px)', overflowY: 'auto' },
+    sidebarCard: { background: 'white', borderRadius: '12px', padding: '16px', boxShadow: '0 1px 3px rgba(0,0,0,0.08)' },
+    progressBar: { height: '8px', background: '#e5e7eb', borderRadius: '4px', overflow: 'hidden', marginBottom: '6px' },
+    progressFill: { height: '100%', background: 'linear-gradient(90deg, #2563eb, #7c3aed)', transition: 'width 0.3s' },
+    navItem: (active, done) => ({
+      display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+      padding: '7px 10px', borderRadius: '7px', cursor: 'pointer',
+      fontSize: '12px', color: active ? '#2563eb' : '#374151',
+      background: active ? '#eff6ff' : 'transparent',
+      fontWeight: active ? '600' : '400', marginBottom: '2px',
+    }),
+    navBadge: (done) => ({
+      fontSize: '11px', padding: '1px 7px', borderRadius: '10px',
+      background: done ? '#d1fae5' : '#f3f4f6',
+      color: done ? '#059669' : '#6b7280', fontWeight: '600',
+    }),
+    main: { flex: 1, minWidth: 0 },
+    principleCard: { background: 'white', borderRadius: '12px', marginBottom: '10px', overflow: 'hidden', boxShadow: '0 1px 3px rgba(0,0,0,0.08)' },
+    principleHeader: (expanded) => ({
+      padding: '14px 18px', cursor: 'pointer', display: 'flex',
+      justifyContent: 'space-between', alignItems: 'center',
+      background: expanded ? '#fafafa' : 'white', userSelect: 'none',
+    }),
+    criterionBlock: { padding: '16px', borderBottom: '1px solid #f9fafb' },
+    criterionText: { fontSize: '14px', fontWeight: '600', color: '#111827', marginBottom: '4px', lineHeight: '1.5' },
+    evidenceHint: { fontSize: '11px', color: '#9ca3af', marginBottom: '10px', fontStyle: 'italic' },
+    maturityGrid: { display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px', marginBottom: '12px' },
+    maturityBtn: (selected, color, disabled) => ({
+      padding: '10px 6px', border: `2px solid ${selected ? color : '#e5e7eb'}`,
+      borderRadius: '8px', textAlign: 'center', cursor: disabled ? 'not-allowed' : 'pointer',
+      background: selected ? color + '15' : disabled ? '#f9fafb' : 'white',
+      opacity: disabled && !selected ? 0.5 : 1, transition: 'all 0.15s',
+    }),
+    uploadBox: {
+      border: '2px dashed #d1d5db', borderRadius: '8px', padding: '12px',
+      textAlign: 'center', cursor: 'pointer', background: '#fafafa',
+      transition: 'all 0.2s', marginTop: '8px',
     },
-    logo: {
-      display: 'flex',
-      alignItems: 'center',
-      gap: '8px',
-      cursor: 'pointer',
+    uploadedFile: {
+      display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 12px',
+      background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '8px',
+      marginTop: '8px', fontSize: '13px', color: '#065f46',
     },
-    logoIcon: {
-      width: '40px',
-      height: '40px',
-      background: '#2563eb',
-      borderRadius: '8px',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      fontSize: '20px',
+    commentBox: {
+      width: '100%', padding: '8px 12px', border: '1px solid #e5e7eb',
+      borderRadius: '7px', fontSize: '13px', resize: 'vertical', minHeight: '60px',
+      fontFamily: 'inherit', boxSizing: 'border-box', outline: 'none',
     },
-    logoText: {
-      fontSize: '20px',
-      fontWeight: 'bold',
-      color: '#111827',
+    proofAlert: {
+      background: '#fef3c7', border: '1px solid #fde68a', borderRadius: '8px',
+      padding: '10px 12px', marginBottom: '10px', fontSize: '13px', color: '#92400e',
     },
-    headerRight: {
-      display: 'flex',
-      alignItems: 'center',
-      gap: '12px',
-    },
-    saveDraftBtn: {
-      padding: '8px 16px',
-      background: '#f3f4f6',
-      color: '#374151',
-      border: 'none',
-      borderRadius: '8px',
-      cursor: 'pointer',
-      fontSize: '14px',
-      fontWeight: '500',
-      display: 'flex',
-      alignItems: 'center',
-      gap: '6px',
-    },
-    userInfo: {
-      display: 'flex',
-      alignItems: 'center',
-      gap: '8px',
-      padding: '8px 12px',
-      background: '#f3f4f6',
-      borderRadius: '8px',
-    },
-    logoutBtn: {
-      padding: '8px 16px',
-      background: '#ef4444',
-      color: 'white',
-      border: 'none',
-      borderRadius: '8px',
-      cursor: 'pointer',
-      fontSize: '14px',
-      fontWeight: '500',
-    },
-    layout: {
-      maxWidth: '1400px',
-      margin: '0 auto',
-      display: 'flex',
-      gap: '24px',
-      padding: '24px',
-    },
-    sidebar: {
-      width: '280px',
-      position: 'sticky',
-      top: '88px',
-      height: 'fit-content',
-      maxHeight: 'calc(100vh - 112px)',
-      overflowY: 'auto',
-      background: 'white',
-      borderRadius: '12px',
-      padding: '20px',
-      boxShadow: '0 1px 3px rgba(0,0,0,0.1)',
-    },
-    sidebarTitle: {
-      fontSize: '14px',
-      fontWeight: '600',
-      color: '#6b7280',
-      marginBottom: '12px',
-      textTransform: 'uppercase',
-      letterSpacing: '0.5px',
-    },
-    principleNav: {
-      display: 'flex',
-      flexDirection: 'column',
-      gap: '8px',
-    },
-    principleNavItem: {
-      padding: '10px 12px',
-      borderRadius: '8px',
-      cursor: 'pointer',
-      fontSize: '13px',
-      transition: 'all 0.2s',
-      display: 'flex',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-    },
-    principleNavItemActive: {
-      background: '#eff6ff',
-      color: '#2563eb',
-      fontWeight: '500',
-    },
-    progressBadge: {
-      fontSize: '11px',
-      padding: '2px 8px',
-      borderRadius: '10px',
-      background: '#f3f4f6',
-      color: '#6b7280',
-    },
-    main: {
-      flex: 1,
-      minWidth: 0,
-    },
-    formHeader: {
-      background: 'white',
-      borderRadius: '12px',
-      padding: '24px',
-      marginBottom: '24px',
-      boxShadow: '0 1px 3px rgba(0,0,0,0.1)',
-    },
-    formTitle: {
-      fontSize: '28px',
-      fontWeight: 'bold',
-      color: '#111827',
-      marginBottom: '8px',
-    },
-    formSubtitle: {
-      color: '#6b7280',
-      marginBottom: '16px',
-    },
-    progressContainer: {
-      marginTop: '16px',
-    },
-    progressLabel: {
-      display: 'flex',
-      justifyContent: 'space-between',
-      marginBottom: '8px',
-      fontSize: '14px',
-      fontWeight: '500',
-      color: '#374151',
-    },
-    progressBar: {
-      width: '100%',
-      height: '12px',
-      background: '#e5e7eb',
-      borderRadius: '6px',
-      overflow: 'hidden',
-    },
-    progressFill: {
-      height: '100%',
-      background: 'linear-gradient(90deg, #2563eb 0%, #3b82f6 100%)',
-      transition: 'width 0.3s ease',
-    },
-    principleSection: {
-      background: 'white',
-      borderRadius: '12px',
-      marginBottom: '20px',
-      overflow: 'hidden',
-      boxShadow: '0 1px 3px rgba(0,0,0,0.1)',
-    },
-    principleHeader: {
-      padding: '20px 24px',
-      cursor: 'pointer',
-      display: 'flex',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      background: '#fafafa',
-      borderBottom: '1px solid #e5e7eb',
-      transition: 'background 0.2s',
-    },
-    principleHeaderExpanded: {
-      background: '#f3f4f6',
-    },
-    principleTitle: {
-      fontSize: '18px',
-      fontWeight: '600',
-      color: '#111827',
-      display: 'flex',
-      alignItems: 'center',
-      gap: '12px',
-    },
-    principleNumber: {
-      width: '32px',
-      height: '32px',
-      background: '#2563eb',
-      color: 'white',
-      borderRadius: '8px',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      fontSize: '14px',
-      fontWeight: 'bold',
-    },
-    principleProgress: {
-      display: 'flex',
-      alignItems: 'center',
-      gap: '12px',
-    },
-    chevron: {
-      transition: 'transform 0.2s',
-    },
-    chevronExpanded: {
-      transform: 'rotate(180deg)',
-    },
-    principleContent: {
-      padding: '24px',
-    },
-    practiceSection: {
-      marginBottom: '24px',
-      border: '1px solid #e5e7eb',
-      borderRadius: '8px',
-      overflow: 'hidden',
-    },
-    practiceHeader: {
-      padding: '16px 20px',
-      background: '#f9fafb',
-      cursor: 'pointer',
-      display: 'flex',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-    },
-    practiceTitle: {
-      fontSize: '16px',
-      fontWeight: '600',
-      color: '#374151',
-    },
-    practiceContent: {
-      padding: '20px',
-      background: 'white',
-    },
-    criterionCard: {
-      marginBottom: '24px',
-      paddingBottom: '24px',
-      borderBottom: '1px solid #f3f4f6',
-    },
-    criterionTitle: {
-      fontSize: '15px',
-      fontWeight: '500',
-      color: '#111827',
-      marginBottom: '12px',
-      lineHeight: '1.5',
-    },
-    evidenceLabel: {
-      fontSize: '13px',
-      color: '#6b7280',
-      marginBottom: '8px',
-      fontStyle: 'italic',
-    },
-    maturityLevels: {
-      display: 'grid',
-      gridTemplateColumns: 'repeat(4, 1fr)',
-      gap: '12px',
-      marginBottom: '16px',
-    },
-    maturityOption: {
-      position: 'relative',
-      cursor: 'pointer',
-    },
-    maturityInput: {
-      position: 'absolute',
-      opacity: 0,
-      width: 0,
-      height: 0,
-    },
-    maturityLabel: {
-      display: 'block',
-      padding: '12px',
-      border: '2px solid #e5e7eb',
-      borderRadius: '8px',
-      textAlign: 'center',
-      transition: 'all 0.2s',
-      fontSize: '13px',
-      fontWeight: '500',
-      cursor: 'pointer',
-    },
-    maturityLabelSelected: {
-      borderColor: '#2563eb',
-      background: '#eff6ff',
-      color: '#2563eb',
-    },
-    maturityValue: {
-      display: 'block',
-      fontSize: '18px',
-      fontWeight: 'bold',
-      marginBottom: '4px',
-    },
-    uploadSection: {
-      marginTop: '12px',
-    },
-    uploadLabel: {
-      fontSize: '13px',
-      fontWeight: '500',
-      color: '#374151',
-      marginBottom: '8px',
-      display: 'block',
-    },
-    uploadArea: {
-      border: '2px dashed #d1d5db',
-      borderRadius: '8px',
-      padding: '16px',
-      textAlign: 'center',
-      cursor: 'pointer',
-      transition: 'all 0.2s',
-      background: '#fafafa',
-    },
-    uploadAreaHover: {
-      borderColor: '#2563eb',
-      background: '#eff6ff',
-    },
-    uploadIcon: {
-      fontSize: '24px',
-      marginBottom: '8px',
-    },
-    uploadText: {
-      fontSize: '13px',
-      color: '#6b7280',
-    },
-    fileInfo: {
-      display: 'flex',
-      alignItems: 'center',
-      gap: '8px',
-      padding: '12px',
-      background: '#f3f4f6',
-      borderRadius: '8px',
-      marginTop: '8px',
-    },
-    commentSection: {
-      marginTop: '12px',
-    },
-    commentLabel: {
-      fontSize: '13px',
-      fontWeight: '500',
-      color: '#374151',
-      marginBottom: '8px',
-      display: 'block',
-    },
-    commentInput: {
-      width: '100%',
-      padding: '10px 12px',
-      border: '1px solid #d1d5db',
-      borderRadius: '6px',
-      fontSize: '14px',
-      minHeight: '80px',
-      resize: 'vertical',
-      fontFamily: 'inherit',
-    },
-    actionButtons: {
-      position: 'sticky',
-      bottom: '20px',
-      background: 'white',
-      padding: '20px',
-      borderRadius: '12px',
-      boxShadow: '0 -4px 6px rgba(0,0,0,0.05), 0 1px 3px rgba(0,0,0,0.1)',
-      display: 'flex',
-      gap: '12px',
-      justifyContent: 'flex-end',
-      marginTop: '24px',
-    },
-    cancelBtn: {
-      padding: '12px 24px',
-      background: '#f3f4f6',
-      color: '#374151',
-      border: 'none',
-      borderRadius: '8px',
-      cursor: 'pointer',
-      fontSize: '14px',
-      fontWeight: '500',
-    },
-    submitBtn: {
-      padding: '12px 24px',
-      background: '#2563eb',
-      color: 'white',
-      border: 'none',
-      borderRadius: '8px',
-      cursor: 'pointer',
-      fontSize: '14px',
-      fontWeight: '600',
+    disabledOverlay: {
+      background: '#f9fafb', borderRadius: '8px', padding: '10px',
+      fontSize: '12px', color: '#9ca3af', fontStyle: 'italic', marginBottom: '8px',
     },
   };
-  
-  if (!evaluation) {
-    return (
-      <div style={{ ...styles.container, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-        <p>Loading...</p>
-      </div>
-    );
-  }
-  
-  const overallProgress = calculateProgress();
-  
+
+  if (loading || fwLoading) return (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100vh', flexDirection: 'column', gap: '16px' }}>
+      <div style={{ fontSize: '48px' }}>⏳</div><p style={{ color: '#6b7280' }}>Loading...</p>
+    </div>
+  );
+
+  const progress = calculateProgress();
+  const isReadOnly = evaluation?.status === 'SUBMITTED' || evaluation?.status === 'APPROVED';
+  const isProofMode = evaluation?.status === 'PROOF_REQUESTED';
+
+    // NOTE: useMemo was removed to satisfy lint rule about conditional hook usage.
+    // The filtered governance calculation is now performed directly (memoization is not required for correctness).
+    const filteredGovernance = (() => {
+      if (!isProofMode) return GOVERNANCE;
+      return GOVERNANCE.map(p => {
+        const filteredPractices = p.practices.map(prac => ({
+          ...prac,
+          criteria: prac.criteria.filter(c => isProofRequested(p.id, prac.id, c.id))
+        })).filter(prac => prac.criteria.length > 0);
+        return { ...p, practices: filteredPractices };
+      }).filter(p => p.practices.length > 0);
+    })();
+
   return (
-    <div style={styles.container}>
-      {/* Header */}
-      <header style={styles.header}>
-        <div style={styles.headerContent}>
-          <div style={styles.logo} onClick={() => navigate('/organization/dashboard')}>
-            <div style={styles.logoIcon}>🛡️</div>
-            <span style={styles.logoText}>Governance Platform</span>
-          </div>
-          
-          <div style={styles.headerRight}>
-            <button 
-              style={styles.saveDraftBtn}
-              onClick={handleSaveDraft}
-              disabled={saving}
-              onMouseEnter={(e) => e.target.style.background = '#e5e7eb'}
-              onMouseLeave={(e) => e.target.style.background = '#f3f4f6'}
-            >
-              {saving ? '💾 Saving...' : '💾 Save Draft'}
-            </button>
-            
-            <div style={styles.userInfo}>
-              <span>👤</span>
-              <span style={{ fontSize: '14px', fontWeight: '500' }}>
-                {user.fullName || 'User'}
-              </span>
+    <div style={styles.page}>
+      {/* ── Missing-criteria / missing-evidence modal ── */}
+      {missingCriteriaModal && (
+        <div style={{
+          position: 'fixed', inset: 0, zIndex: 1000,
+          background: 'rgba(0,0,0,0.55)', backdropFilter: 'blur(4px)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '24px',
+        }}>
+          <div style={{
+            background: 'white', borderRadius: '20px', width: '100%', maxWidth: '540px',
+            boxShadow: '0 24px 64px rgba(0,0,0,0.25)', overflow: 'hidden',
+            animation: 'popIn 0.25s cubic-bezier(0.34,1.56,0.64,1)',
+            maxHeight: '85vh', display: 'flex', flexDirection: 'column',
+          }}>
+            <div style={{ background: 'linear-gradient(135deg, #d97706 0%, #b45309 100%)', padding: '22px 26px' }}>
+              <div style={{ fontSize: '32px', marginBottom: '8px' }}>⚠️</div>
+              <div style={{ fontSize: '18px', fontWeight: '800', color: 'white', marginBottom: '4px' }}>Incomplete Evaluation</div>
+              <div style={{ fontSize: '13px', color: 'rgba(255,255,255,0.85)' }}>There are some missing items. You can go back to fix them, or submit anyway.</div>
             </div>
-            
-            <button 
-              onClick={handleLogout}
-              style={styles.logoutBtn}
-              onMouseEnter={(e) => e.target.style.background = '#dc2626'}
-              onMouseLeave={(e) => e.target.style.background = '#ef4444'}
-            >
-              Logout
-            </button>
+            <div style={{ padding: '20px 26px', overflowY: 'auto', flex: 1 }}>
+              {missingCriteriaModal.missing.length > 0 && (
+                <div style={{ marginBottom: '16px' }}>
+                  <div style={{ fontSize: '13px', fontWeight: '700', color: '#d97706', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <span>📋</span> {missingCriteriaModal.missing.length} Criteria Without a Level Selected
+                  </div>
+                  <div style={{ background: '#fef3c7', borderRadius: '10px', padding: '10px 14px', fontSize: '12px', color: '#92400e', lineHeight: '1.7' }}>
+                    Any criteria left unselected will be automatically set to level 0 (N'existe pas).
+                  </div>
+                </div>
+              )}
+              {missingCriteriaModal.missingEvidence.length > 0 && (
+                <div style={{ marginBottom: '16px' }}>
+                  <div style={{ fontSize: '13px', fontWeight: '700', color: '#d97706', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <span>📎</span> {missingCriteriaModal.missingEvidence.length} Criteria Missing Required Evidence
+                  </div>
+                  <div style={{ background: '#fef3c7', borderRadius: '10px', padding: '10px 14px', fontSize: '12px', color: '#92400e', lineHeight: '1.7' }}>
+                    You have selected level 2 or 3 for some criteria without providing evidence.
+                  </div>
+                </div>
+              )}
+              <div style={{ background: '#f0fdf4', borderRadius: '10px', padding: '10px 14px', fontSize: '12px', color: '#14532d', lineHeight: '1.6' }}>
+                💡 <strong>Tip:</strong> Scroll through the form — criteria missing input or evidence are highlighted in red/orange.
+              </div>
+            </div>
+            <div style={{ padding: '16px 26px', borderTop: '1px solid #f3f4f6', display: 'flex', gap: '10px' }}>
+              <button
+                onClick={() => setMissingCriteriaModal(null)}
+                style={{
+                  flex: 1, padding: '13px',
+                  background: '#f3f4f6',
+                  border: 'none', borderRadius: '10px', fontSize: '14px',
+                  fontWeight: '700', color: '#374151', cursor: 'pointer',
+                }}
+              >
+                ← Go Back &amp; Fix
+              </button>
+              <button
+                onClick={confirmSubmit}
+                style={{
+                  flex: 1, padding: '13px',
+                  background: 'linear-gradient(135deg, #d97706 0%, #b45309 100%)',
+                  border: 'none', borderRadius: '10px', fontSize: '14px',
+                  fontWeight: '700', color: 'white', cursor: 'pointer',
+                }}
+              >
+                Submit Anyway →
+              </button>
+            </div>
+          </div>
+          <style>{`
+            @keyframes popIn {
+              from { opacity: 0; transform: scale(0.85); }
+              to   { opacity: 1; transform: scale(1); }
+            }
+          `}</style>
+        </div>
+      )}
+      <div style={styles.topBar}>
+        <div style={styles.topLeft}>
+          <button style={styles.backBtn} onClick={() => navigate('/organization/evaluations')}>← Back</button>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <span style={styles.evalName}>{evaluation?.name}</span>
+              <span style={styles.statusBadge(evaluation?.status)}>{evaluation?.status}</span>
+            </div>
           </div>
         </div>
-      </header>
-      
+        <div style={styles.topRight}>
+          {saveMessage && <span style={styles.saveMsg}>{saveMessage}</span>}
+          {!isReadOnly && (
+            <>
+              <button style={styles.saveDraftBtn} onClick={handleSaveDraft} disabled={saving}>
+                {saving ? '⏳' : '💾'} Save Draft
+              </button>
+              <button style={styles.submitBtn} onClick={handleSubmit} disabled={submitting}>
+                {submitting ? '⏳ Submitting...' : isProofMode ? '🔄 Resubmit' : '🚀 Submit'}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Proof requested banner */}
+      {isProofMode && (
+        <div style={{ background: '#fef3c7', borderBottom: '1px solid #fde68a', padding: '12px 24px', textAlign: 'center', fontSize: '14px', color: '#92400e', fontWeight: '600' }}>
+          ⚠️ The evaluator has requested additional proof for {proofRequestedCriteria.length} criterion(s). Only those criteria can be updated.
+        </div>
+      )}
+
       <div style={styles.layout}>
-        {/* Sidebar Navigation */}
-        <aside style={styles.sidebar}>
-          <h3 style={styles.sidebarTitle}>Principles</h3>
-          <div style={styles.principleNav}>
-            {GOVERNANCE_PRINCIPLES.map((principle) => {
-              const { completed, total } = getPrincipleProgress(principle);
-              const isExpanded = expandedPrinciples.includes(principle.id);
-              
+        {/* Sidebar */}
+        <div style={styles.sidebar}>
+          <div style={styles.sidebarCard}>
+            <div style={{ fontSize: '12px', fontWeight: '700', color: '#6b7280', textTransform: 'uppercase', marginBottom: '8px' }}>Progress</div>
+            <div style={styles.progressBar}>
+              <div style={{ ...styles.progressFill, width: `${progress}%` }} />
+            </div>
+            <div style={{ fontSize: '12px', color: '#6b7280', marginBottom: '16px' }}>{progress}% complete</div>
+            <div style={{ fontSize: '11px', fontWeight: '700', color: '#9ca3af', textTransform: 'uppercase', marginBottom: '8px' }}>Principles</div>
+            {filteredGovernance.map(p => {
+              const { done, total } = getPrincipleProgress(p);
+              const active = expandedPrinciples.includes(p.id);
               return (
-                <div
-                  key={principle.id}
-                  style={{
-                    ...styles.principleNavItem,
-                    ...(isExpanded ? styles.principleNavItemActive : {})
-                  }}
+                <div key={p.id} style={styles.navItem(active, done === total)}
                   onClick={() => {
-                    togglePrinciple(principle.id);
-                    document.getElementById(`principle-${principle.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                  }}
-                  onMouseEnter={(e) => !isExpanded && (e.currentTarget.style.background = '#f9fafb')}
-                  onMouseLeave={(e) => !isExpanded && (e.currentTarget.style.background = 'transparent')}
-                >
-                  <span>{principle.id}. {principle.name}</span>
-                  <span style={styles.progressBadge}>{completed}/{total}</span>
+                    if (!active) togglePrinciple(p.id);
+                    document.getElementById(`p-${p.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}>
+                  <span>{p.number ?? p.id}. {p.name}</span>
+                  <span style={styles.navBadge(done === total)}>{done}/{total}</span>
                 </div>
               );
             })}
           </div>
-        </aside>
-        
-        {/* Main Form */}
-        <main style={styles.main}>
-          {/* Form Header */}
-          <div style={styles.formHeader}>
-            <h1 style={styles.formTitle}>Evaluation Form</h1>
-            <p style={styles.formSubtitle}>{evaluation.name}</p>
-            
-            <div style={styles.progressContainer}>
-              <div style={styles.progressLabel}>
-                <span>Overall Progress</span>
-                <span>{overallProgress}%</span>
-              </div>
-              <div style={styles.progressBar}>
-                <div style={{...styles.progressFill, width: `${overallProgress}%`}} />
-              </div>
-            </div>
-          </div>
-          
-          {/* Principles */}
-          {GOVERNANCE_PRINCIPLES.map((principle) => {
+        </div>
+
+        {/* Main */}
+        <div style={styles.main}>
+          {filteredGovernance.map(principle => {
             const isExpanded = expandedPrinciples.includes(principle.id);
-            const { completed, total } = getPrincipleProgress(principle);
-            
+            const { done, total } = getPrincipleProgress(principle);
+            const color = principle.color || '#2563eb';
+
             return (
-              <div key={principle.id} id={`principle-${principle.id}`} style={styles.principleSection}>
-                <div 
-                  style={{
-                    ...styles.principleHeader,
-                    ...(isExpanded ? styles.principleHeaderExpanded : {})
-                  }}
-                  onClick={() => togglePrinciple(principle.id)}
-                  onMouseEnter={(e) => !isExpanded && (e.currentTarget.style.background = '#f9fafb')}
-                  onMouseLeave={(e) => !isExpanded && (e.currentTarget.style.background = '#fafafa')}
-                >
-                  <div style={styles.principleTitle}>
-                    <div style={styles.principleNumber}>{principle.id}</div>
+              <div key={principle.id} id={`p-${principle.id}`} style={styles.principleCard}>
+                <div style={styles.principleHeader(isExpanded)} onClick={() => togglePrinciple(principle.id)}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                    <div style={{ width: '30px', height: '30px', borderRadius: '7px', background: color, color: 'white', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '13px', fontWeight: '800' }}>{principle.number ?? principle.id}</div>
                     <div>
-                      <div>{principle.name}</div>
-                      <div style={{ fontSize: '13px', color: '#6b7280', fontWeight: '400', marginTop: '4px' }}>
-                        {principle.description}
-                      </div>
+                      <div style={{ fontSize: '15px', fontWeight: '700', color: '#111827' }}>{principle.name}</div>
+                      {principle.description && <div style={{ fontSize: '11px', color: '#9ca3af' }}>{principle.description}</div>}
                     </div>
                   </div>
-                  
-                  <div style={styles.principleProgress}>
-                    <span style={{ fontSize: '14px', color: '#6b7280' }}>
-                      {completed}/{total} criteria
-                    </span>
-                    <span style={{
-                      ...styles.chevron,
-                      ...(isExpanded ? styles.chevronExpanded : {})
-                    }}>
-                      ⌄
-                    </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <span style={{ fontSize: '12px', color: '#6b7280' }}>{done}/{total}</span>
+                    <span style={{ color: '#9ca3af', fontSize: '16px', transform: isExpanded ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }}>⌄</span>
                   </div>
                 </div>
-                
-                {isExpanded && (
-                  <div style={styles.principleContent}>
-                    {principle.practices.map((practice) => {
-                      const practiceKey = `${principle.id}-${practice.id}`;
-                      const isPracticeExpanded = expandedPractices[practiceKey];
-                      
-                      return (
-                        <div key={practice.id} style={styles.practiceSection}>
-                          <div 
-                            style={styles.practiceHeader}
-                            onClick={() => togglePractice(principle.id, practice.id)}
-                          >
-                            <div style={styles.practiceTitle}>
-                              Practice {practice.id}: {practice.name}
-                            </div>
-                            <span style={{
-                              ...styles.chevron,
-                              ...(isPracticeExpanded ? styles.chevronExpanded : {})
-                            }}>
-                              ⌄
-                            </span>
-                          </div>
-                          
-                          {isPracticeExpanded && (
-                            <div style={styles.practiceContent}>
-                              {practice.criteria.map((criterion) => {
-                                const key = `${principle.id}-${practice.id}-${criterion.id}`;
-                                const response = responses[key] || {};
-                                
+
+                {isExpanded && principle.practices.map(practice => {
+                  const practiceKey = `${principle.id}-${practice.id}`;
+                  const isPracticeExpanded = expandedPractices[practiceKey] !== false;
+
+                  return (
+                    <div key={practice.id} style={{ borderTop: '1px solid #f3f4f6' }}>
+                      <div style={{ padding: '10px 18px', background: '#f9fafb', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
+                        onClick={() => togglePractice(principle.id, practice.id)}>
+                        <span style={{ fontSize: '13px', fontWeight: '600', color: '#374151' }}>📌 {practice.name}</span>
+                        <span style={{ fontSize: '12px', color: '#9ca3af' }}>{isPracticeExpanded ? '▲' : '▼'}</span>
+                      </div>
+
+                      {isPracticeExpanded && practice.criteria.map((criterion, idx) => {
+                        const key = `${principle.id}-${practice.id}-${criterion.id}`;
+                        const response = responses[key] || {};
+                        const editable = isEditable(principle.id, practice.id, criterion.id);
+                        const proofNeeded = isProofRequested(principle.id, practice.id, criterion.id);
+                        const proofComment = getProofComment(principle.id, practice.id, criterion.id);
+                        const isLast = idx === practice.criteria.length - 1;
+
+                        return (
+                          <div key={criterion.id} style={{ ...styles.criterionBlock, ...(isLast ? { borderBottom: 'none' } : {}) }}>
+
+                            {/* Proof requested alert */}
+                            {proofNeeded && (
+                              <div style={styles.proofAlert}>
+                                🔴 <strong>Additional proof required:</strong> {proofComment || 'Please provide supporting evidence for this criterion.'}
+                              </div>
+                            )}
+
+                            <div style={styles.criterionText}>{criterion.text}</div>
+                            {criterion.evidence && (
+                              <div style={styles.evidenceHint}>📎 Preuves attendues : {criterion.evidence}</div>
+                            )}
+                            {criterion.reference && (
+                              <div style={{ ...styles.evidenceHint, fontStyle: 'normal', color: '#4b5563' }}>
+                                📚 Références : {criterion.reference}
+                              </div>
+                            )}
+
+                            {/* Missing level error — shown after submit attempt */}
+                            {submitAttempted && editable &&
+                              (response.maturityLevel === undefined || response.maturityLevel === null) && (
+                              <div style={{
+                                display: 'flex', alignItems: 'center', gap: '6px',
+                                background: '#fee2e2', border: '1px solid #fca5a5',
+                                borderRadius: '8px', padding: '7px 10px', marginBottom: '8px',
+                                fontSize: '12px', color: '#dc2626', fontWeight: '600',
+                              }}>
+                                🚨 Please select a maturity level (0, 1, 2, or 3) for this criterion.
+                              </div>
+                            )}
+
+                            {/* Maturity level buttons */}
+                            <div style={styles.maturityGrid}>
+                              {MATURITY_LEVEL_OPTIONS.map(level => {
+                                const selected = response.maturityLevel === level.value;
+                                const c = maturityColors[level.value];
+                                const requiresEvidence = level.value === 2 || level.value === 3;
                                 return (
-                                  <div key={criterion.id} style={styles.criterionCard}>
-                                    <div style={styles.criterionTitle}>
-                                      Criterion {criterion.id}: {criterion.text}
+                                  <div
+                                    key={level.value}
+                                    style={styles.maturityBtn(selected, c, !editable)}
+                                    onClick={() => handleMaturityChange(principle.id, practice.id, criterion.id, level.value)}
+                                  >
+                                    <div style={{ fontSize: '18px', fontWeight: '800', color: selected ? c : (!editable ? '#d1d5db' : '#374151') }}>{level.value}</div>
+                                    <div style={{ fontSize: '10px', color: selected ? c : '#9ca3af', lineHeight: '1.3', marginTop: '2px' }}>
+                                      {level.label.split(' - ')[1] || level.label}
                                     </div>
-                                    
-                                    <div style={styles.evidenceLabel}>
-                                      📎 Evidence: {criterion.evidence}
-                                    </div>
-                                    
-                                    {/* Maturity Level Selector */}
-                                    <div style={styles.maturityLevels}>
-                                      {MATURITY_LEVELS.map((level) => (
-                                        <div key={level.value} style={styles.maturityOption}>
-                                          <input
-                                            type="radio"
-                                            id={`${key}-${level.value}`}
-                                            name={key}
-                                            value={level.value}
-                                            checked={response.maturityLevel === level.value}
-                                            onChange={() => handleMaturityChange(principle.id, practice.id, criterion.id, level.value)}
-                                            style={styles.maturityInput}
-                                          />
-                                          <label
-                                            htmlFor={`${key}-${level.value}`}
-                                            style={{
-                                              ...styles.maturityLabel,
-                                              ...(response.maturityLevel === level.value ? styles.maturityLabelSelected : {})
-                                            }}
-                                          >
-                                            <span style={styles.maturityValue}>{level.value}</span>
-                                            <span>{level.label}</span>
-                                          </label>
-                                        </div>
-                                      ))}
-                                    </div>
-                                    
-                                    {/* File Upload */}
-                                    <div style={styles.uploadSection}>
-                                      <label style={styles.uploadLabel}>
-                                        Supporting Evidence:
-                                      </label>
-                                      <label 
-                                        style={styles.uploadArea}
-                                        onMouseEnter={(e) => Object.assign(e.currentTarget.style, styles.uploadAreaHover)}
-                                        onMouseLeave={(e) => {
-                                          e.currentTarget.style.borderColor = '#d1d5db';
-                                          e.currentTarget.style.background = '#fafafa';
-                                        }}
-                                      >
-                                        <input
-                                          type="file"
-                                          style={{ display: 'none' }}
-                                          onChange={(e) => handleFileUpload(principle.id, practice.id, criterion.id, e)}
-                                          accept=".pdf,.doc,.docx,.jpg,.jpeg,.png"
-                                        />
-                                        <div style={styles.uploadIcon}>📎</div>
-                                        <div style={styles.uploadText}>
-                                          Click to upload or drag and drop
-                                        </div>
-                                      </label>
-                                      
-                                      {response.fileName && (
-                                        <div style={styles.fileInfo}>
-                                          <span>📄</span>
-                                          <span style={{ flex: 1, fontSize: '13px' }}>{response.fileName}</span>
-                                          <span style={{ fontSize: '12px', color: '#6b7280' }}>
-                                            {(response.fileSize / 1024).toFixed(1)} KB
-                                          </span>
-                                        </div>
-                                      )}
-                                    </div>
-                                    
-                                    {/* Comment */}
-                                    <div style={styles.commentSection}>
-                                      <label style={styles.commentLabel}>
-                                        Comment (optional):
-                                      </label>
-                                      <textarea
-                                        style={styles.commentInput}
-                                        placeholder="Add any additional comments or context..."
-                                        value={response.comment || ''}
-                                        onChange={(e) => handleCommentChange(principle.id, practice.id, criterion.id, e.target.value)}
-                                      />
-                                    </div>
+                                    {requiresEvidence && (
+                                      <div style={{ fontSize: '9px', color: selected ? c : '#9ca3af', marginTop: '3px', fontWeight: '600' }}>📎 req.</div>
+                                    )}
                                   </div>
                                 );
                               })}
                             </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
+
+                            {/* Evidence required badge when level 2 or 3 selected + no file */}
+                            {editable && (response.maturityLevel === 2 || response.maturityLevel === 3) && (
+                              <div style={{
+                                display: 'flex', alignItems: 'center', gap: '6px',
+                                background: evidenceErrors[key] ? '#fee2e2' : '#fef3c7',
+                                border: `1px solid ${evidenceErrors[key] ? '#fca5a5' : '#fde68a'}`,
+                                borderRadius: '8px', padding: '7px 10px', marginBottom: '8px', fontSize: '12px',
+                                color: evidenceErrors[key] ? '#dc2626' : '#92400e', fontWeight: '600',
+                              }}>
+                                {evidenceErrors[key] ? '🚨' : '📎'}
+                                {evidenceErrors[key]
+                                  ? 'Evidence upload is mandatory for level 2 or 3 — please upload a file below.'
+                                  : 'Level 2 & 3 require supporting evidence — please upload a document.'}
+                              </div>
+                            )}
+
+                            {/* File Upload */}
+                            {editable && (
+                              <div style={{ marginBottom: '10px' }}>
+                                <div style={{ fontSize: '12px', fontWeight: '600', color: evidenceErrors[key] ? '#dc2626' : '#374151', marginBottom: '6px' }}>
+                                  📎 Upload Evidence{evidenceErrors[key] && <span style={{ color: '#dc2626', fontWeight: '700' }}> *</span>}
+                                </div>
+                                {response.evidenceFile ? (
+                                  <div style={styles.uploadedFile}>
+                                    <span>✅</span>
+                                    <span style={{ flex: 1 }}>{response.evidenceFileName || response.evidenceFile}</span>
+                                    <label style={{ cursor: 'pointer', color: '#2563eb', fontSize: '12px' }}>
+                                      Change
+                                      <input type="file" style={{ display: 'none' }} accept=".pdf,.doc,.docx,.jpg,.jpeg,.png"
+                                        onChange={e => handleFileUpload(principle.id, practice.id, criterion.id, e.target.files[0])} />
+                                    </label>
+                                  </div>
+                                ) : (
+                                  <label style={{
+                                    ...styles.uploadBox,
+                                    ...(evidenceErrors[key] ? { border: '2px dashed #ef4444', background: '#fff1f2' } : {}),
+                                  }}>
+                                    <input type="file" style={{ display: 'none' }} accept=".pdf,.doc,.docx,.jpg,.jpeg,.png"
+                                      onChange={e => handleFileUpload(principle.id, practice.id, criterion.id, e.target.files[0])} />
+                                    {uploadingKey === key ? (
+                                      <div style={{ fontSize: '13px', color: '#6b7280' }}>⏳ Uploading...</div>
+                                    ) : (
+                                      <>
+                                        <div style={{ fontSize: '20px', marginBottom: '4px' }}>{evidenceErrors[key] ? '🚨' : '📎'}</div>
+                                        <div style={{ fontSize: '12px', color: evidenceErrors[key] ? '#dc2626' : '#9ca3af', fontWeight: evidenceErrors[key] ? '600' : '400' }}>
+                                          {evidenceErrors[key] ? 'Evidence required — click to upload (PDF, DOC, or image)' : 'Click to upload PDF, DOC, or image (max 10MB)'}
+                                        </div>
+                                      </>
+                                    )}
+                                  </label>
+                                )}
+                              </div>
+                            )}
+
+                            {/* View uploaded file if read-only */}
+                            {!editable && response.evidenceFile && (
+                              <div style={{ fontSize: '12px', color: '#059669', marginBottom: '8px' }}>
+                                ✅ Evidence uploaded: {response.evidenceFileName || response.evidenceFile}
+                              </div>
+                            )}
+
+                            {/* Comment */}
+                            <div style={{ fontSize: '12px', fontWeight: '600', color: '#6b7280', marginBottom: '4px' }}>Comment (optional)</div>
+                            <textarea
+                              style={{ ...styles.commentBox, ...((!editable) ? { background: '#f9fafb', color: '#9ca3af' } : {}) }}
+                              placeholder={editable ? 'Add notes...' : ''}
+                              value={response.comments || ''}
+                              onChange={e => handleCommentChange(principle.id, practice.id, criterion.id, e.target.value)}
+                              disabled={!editable}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
               </div>
             );
           })}
-          
-          {/* Action Buttons */}
-          <div style={styles.actionButtons}>
-            <button
-              style={styles.cancelBtn}
-              onClick={() => navigate('/organization/evaluations')}
-              onMouseEnter={(e) => e.target.style.background = '#e5e7eb'}
-              onMouseLeave={(e) => e.target.style.background = '#f3f4f6'}
-            >
-              Cancel
-            </button>
-            <button
-              style={styles.submitBtn}
-              onClick={handleSubmit}
-              onMouseEnter={(e) => e.target.style.background = '#1d4ed8'}
-              onMouseLeave={(e) => e.target.style.background = '#2563eb'}
-            >
-              Submit Evaluation
-            </button>
-          </div>
-        </main>
+
+          {/* Bottom bar */}
+          {!isReadOnly && (
+            <div style={{ background: 'white', borderRadius: '12px', padding: '16px 20px', marginTop: '12px', boxShadow: '0 1px 3px rgba(0,0,0,0.08)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: '13px', color: '#6b7280' }}>
+                {progress < 100 ? `${100 - progress}% remaining` : '✅ All criteria filled!'}
+              </span>
+              <div style={{ display: 'flex', gap: '10px' }}>
+                <button style={styles.saveDraftBtn} onClick={handleSaveDraft} disabled={saving}>{saving ? '⏳' : '💾'} Save</button>
+                <button style={styles.submitBtn} onClick={handleSubmit} disabled={submitting}>
+                  {submitting ? '⏳' : isProofMode ? '🔄 Resubmit' : '🚀 Submit'}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
